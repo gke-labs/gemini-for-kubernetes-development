@@ -39,3 +39,11 @@ docker push container-registry.repo-agent-system.svc.cluster.local:5000/my-image
 ### Pulling an Image
 
 Nodes can pull images directly using the service DNS name. Note that nodes may need to be configured to allow insecure registries if TLS is not enabled.
+
+### Listing Tags
+
+```bash
+curl http://container-registry.repo-agent-system.svc.cluster.local:5000/v2/my-image/tags/list
+```
+
+Tags are listed in lexical order. `?n=<count>` returns at most that many, with a `Link` header to the next page when there are more, and `?last=<tag>` starts after the given tag.
