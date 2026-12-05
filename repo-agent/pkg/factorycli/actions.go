@@ -40,6 +40,8 @@ var verbNeeds = map[string]string{
 	"open-pr":      NeedsNothing,
 	"post-replies": NeedsNothing,
 	"label":        NeedsTriage,
+	"close":        NeedsTriage,
+	"block":        NeedsTriage,
 }
 
 // VerbNeeds is what verb needs of the viewer on the repository.

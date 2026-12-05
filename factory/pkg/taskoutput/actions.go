@@ -70,6 +70,8 @@ type verb struct {
 var verbs = map[string]verb{
 	"comment":       {class: ClassApply, kinds: []string{"Triage", "Plan", "Summary"}, apply: applyComment},
 	"label":         {class: ClassApply, kinds: []string{"Triage"}, apply: applyLabels},
+	"close":         {class: ClassApply, kinds: []string{"Triage"}, apply: applyClose},
+	"block":         {class: ClassApply, kinds: []string{"Triage"}, apply: applyBlock},
 	"push-notes":    {class: ClassApply, kinds: []string{"Notes"}, apply: applyPushNotes},
 	"post-review":   {class: ClassApply, kinds: []string{"Review"}, apply: applyPostReview},
 	"submit-review": {class: ClassApply, kinds: []string{"Review"}, apply: applySubmitReview, offeredAs: "post-review"},

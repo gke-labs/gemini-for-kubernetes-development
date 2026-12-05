@@ -101,7 +101,7 @@ The runner wraps the declared file (`from:`) into this document as `task-output.
 
 | Kind | Recipe | Apply |
 |---|---|---|
-| Triage | `triage` | Adds the suggested labels and comments the assessment on the issue. |
+| Triage | `triage`, a repository's own (KCC's `issue-triage`) | `label` adds the suggested labels, `comment` comments the assessment. Two more, only when the recipe declares them: `close` closes the issue as `close` says (`completed`, `not_planned`, or `duplicate` of `duplicate_of`, GitHub's own duplicate marker) and says so on it with a hint to reopen if the triage got it wrong, leaving an issue a person reopened after the close as it is; `block` records each `blocked_by` as a GitHub "blocked by" dependency. `outcome` is the recipe's own word for the recommendation, recorded and never interpreted; `partially_implemented_by` and `related` are recorded only. |
 | Plan | `plan` | Comments the plan on the issue. The plan is also linked at `/workspaces/plan-issue-<n>.md`, where the next plan run and a continued chat read it; fix takes it as its `plan` input (`run: fix`). |
 | Review | `review` | `post-review` posts a pending review; `submit-review` submits it. |
 | Change | `fix`, `care`, `adopt`, `agent` | `open-pr` opens (or finds) the PR; `post-replies` answers review comments. |
@@ -148,7 +148,7 @@ actions:
 
 | Class | Verbs | Who executes it | Meaning |
 |---|---|---|---|
-| Apply | `comment`, `label`, `post-review`, `submit-review`, `open-pr`, `post-replies`, `push-notes`, `post-spec`, `open-issues`; later `close-duplicate` | `factory apply --action <verb>` | A write to the document's `target`, using the caller's token, idempotent as in part 4. |
+| Apply | `comment`, `label`, `post-review`, `submit-review`, `open-pr`, `post-replies`, `push-notes`, `post-spec`, `open-issues`, `close`, `block` | `factory apply --action <verb>` | A write to the document's `target`, using the caller's token, idempotent as in part 4. |
 | Follow-up | `run` | `factory apply --action run` | Starts the named recipe on the target, with this document (its markdown, else its spec as YAML) as the recipe's input declared `from:` this kind — fix's `plan: {from: Plan}`. |
 | Draft | `edit`, `reject` | The caller that keeps the draft | `edit` names the field and format to edit (`spec.markdown` as markdown; `spec` as YAML for a Triage). `reject` discards the draft. factory executes neither; from the CLI, editing is editing the file before `apply -f`, and rejecting is not applying. |
 

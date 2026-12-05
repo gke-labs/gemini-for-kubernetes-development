@@ -81,7 +81,7 @@ func TestTaskOutputSession(t *testing.T) {
 // are no writes.
 func TestVerbs(t *testing.T) {
 	for verb, want := range map[string]string{
-		"label": NeedsTriage, "comment": NeedsNothing, "open-pr": NeedsNothing,
+		"label": NeedsTriage, "close": NeedsTriage, "block": NeedsTriage, "comment": NeedsNothing, "open-pr": NeedsNothing,
 		"post-review": NeedsNothing, "edit": NeedsNothing, "frobnicate": NeedsPush,
 	} {
 		if got := VerbNeeds(verb); got != want {

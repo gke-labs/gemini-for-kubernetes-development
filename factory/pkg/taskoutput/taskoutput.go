@@ -404,7 +404,7 @@ func (d *Document) TriageSpec() (*Triage, error) {
 	if err := d.Spec.Decode(&t); err != nil {
 		return nil, fmt.Errorf("Triage spec: %w", err)
 	}
-	return &t, nil
+	return &t, validateTriage(&t)
 }
 
 func parseTriage(raw string) (any, error) {
@@ -415,7 +415,12 @@ func parseTriage(raw string) (any, error) {
 	if out.Triage == nil {
 		return nil, fmt.Errorf("no triage: block")
 	}
-	return out.Triage, nil
+	t := out.Triage
+	t.Outcome, t.Close = strings.TrimSpace(t.Outcome), strings.TrimSpace(t.Close)
+	if err := validateTriage(t); err != nil {
+		return nil, err
+	}
+	return t, nil
 }
 
 // Plan is a Plan document's spec: an implementation plan for an issue,
