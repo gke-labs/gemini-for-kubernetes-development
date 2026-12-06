@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,6 +38,7 @@ type fakeTriageGitHub struct {
 type fakePR struct {
 	author, state string
 	updated       time.Time
+	app           bool // a GitHub App's: GitHub's Bot type
 }
 
 func (f *fakeTriageGitHub) client(t *testing.T) *githubv39.Client {
@@ -129,7 +131,7 @@ func (f *fakeTriageGitHub) client(t *testing.T) *githubv39.Client {
 			nodes := []map[string]any{}
 			for _, n := range f.closingRefs {
 				if pr := f.prs[n]; pr != nil && pr.state == "open" {
-					nodes = append(nodes, map[string]any{"number": n, "updatedAt": pr.updated.Format(time.RFC3339), "author": map[string]string{"login": pr.author}})
+					nodes = append(nodes, map[string]any{"number": n, "updatedAt": pr.updated.Format(time.RFC3339), "author": map[string]string{"login": pr.author, "__typename": map[bool]string{true: "Bot", false: "User"}[pr.app]}})
 				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": map[string]any{"closedByPullRequestsReferences": map[string]any{"nodes": nodes}}}}})
@@ -398,19 +400,23 @@ func TestApplyCloseLeavesAnIssueWithAnActivePR(t *testing.T) {
 	}
 }
 
-// Without a pool, no pull request is the pool's: each is commented on and
-// left open.
-func TestApplyClosePRsWithoutAPool(t *testing.T) {
+// A bot's pull request is closed whether or not the pool names it: a GitHub
+// App's, or an account named -bot or -robot; any other is left open.
+func TestApplyCloseTellsBotsByName(t *testing.T) {
 	f := newFakeTriage()
 	gh := f.client(t)
-	f.prs[40] = &fakePR{author: "hopper-coder-bot", state: "open", updated: time.Now().Add(-200 * 24 * time.Hour)}
-	f.closingRefs = []int{40}
+	old := time.Now().Add(-200 * 24 * time.Hour)
+	f.prs[40] = &fakePR{author: "codebot-robot", state: "open", updated: old}
+	f.prs[41] = &fakePR{author: "Renovate-Bot", state: "open", updated: old}
+	f.prs[42] = &fakePR{author: "dependabot", state: "open", updated: old, app: true}
+	f.prs[43] = &fakePR{author: "robertcodebot", state: "open", updated: old}
+	f.closingRefs = []int{40, 41, 42, 43}
 	doc := triageDocWith(t, "  close: completed\n")
 	doc.Actions = []Action{{Verb: "close"}}
 	if err := ApplyAction(context.Background(), gh, doc, "close", false, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.prClosed) != 0 || len(f.comments[40]) != 1 {
-		t.Errorf("closed %v comments %v", f.prClosed, f.comments[40])
+	if !slices.Equal(f.prClosed, []int{40, 41, 42}) || f.prs[43].state != "open" || len(f.comments[43]) != 1 {
+		t.Errorf("closed %v; #43 %s with %d comments", f.prClosed, f.prs[43].state, len(f.comments[43]))
 	}
 }

@@ -275,6 +275,14 @@ func inPool(ctx context.Context, login string) bool {
 	return slices.ContainsFunc(logins, func(l string) bool { return strings.EqualFold(l, login) })
 }
 
+// isBot is whether a pull request's author is a bot, whose pull requests a
+// triage's close closes: the pool's, a GitHub App's (GitHub's Bot type),
+// or an account named like one (-bot, -robot).
+func isBot(ctx context.Context, login, typename string) bool {
+	l := strings.ToLower(login)
+	return inPool(ctx, login) || typename == "Bot" || strings.HasSuffix(l, "-bot") || strings.HasSuffix(l, "-robot")
+}
+
 // ActivePRDays is how recently a pull request that would close an issue
 // must have been updated for the close action to leave the issue open: it
 // is being worked on.
@@ -285,7 +293,8 @@ type closingPR struct {
 	Number    int       `json:"number"`
 	UpdatedAt time.Time `json:"updatedAt"`
 	Author    struct {
-		Login string `json:"login"`
+		Login    string `json:"login"`
+		Typename string `json:"__typename"`
 	} `json:"author"`
 }
 
@@ -300,8 +309,8 @@ func activePR(prs []closingPR, now time.Time) (closingPR, bool) {
 }
 
 // settlePRs settles the open pull requests that would close the issue the
-// close action closed: the pool's closed with a comment saying why, anyone
-// else's commented on and left open. Once per task: a pull request with
+// close action closed: a bot's (isBot) closed with a comment saying why,
+// anyone else's commented on and left open. Once per task: a pull request with
 // the task's comment is skipped, so applying again does nothing new.
 func settlePRs(ctx context.Context, gh *githubv39.Client, doc *Document, t *Triage, prs []closingPR, owner, repo string, num int, dryRun bool, out io.Writer) error {
 	mark := ""
@@ -320,14 +329,14 @@ func settlePRs(ctx context.Context, gh *githubv39.Client, doc *Document, t *Tria
 				continue
 			}
 		}
-		pool := inPool(ctx, pr.Author.Login)
+		bot := isBot(ctx, pr.Author.Login, pr.Author.Typename)
 		var body string
-		if pool {
+		if bot {
 			body = fmt.Sprintf("Closing this pull request: #%d, the issue it addresses, was closed by triage (%s). If the issue is reopened, this can be reopened too.", num, closeWhy(t))
-			fmt.Fprintf(out, "%s pull request #%d, the pool's, with a comment\n", doing(dryRun, "Closing", "close"), n)
+			fmt.Fprintf(out, "%s pull request #%d, a bot's (%s), with a comment\n", doing(dryRun, "Closing", "close"), n, pr.Author.Login)
 		} else {
 			body = fmt.Sprintf("#%d, the issue this pull request addresses, was closed by triage (%s). If this change is still wanted, please say so here or reopen the issue; the pull request is left open.", num, closeWhy(t))
-			fmt.Fprintf(out, "%s on pull request #%d (not the pool's: left open)\n", doing(dryRun, "Commenting", "comment"), n)
+			fmt.Fprintf(out, "%s on pull request #%d (%s's: left open)\n", doing(dryRun, "Commenting", "comment"), n, pr.Author.Login)
 		}
 		if dryRun {
 			continue
@@ -339,7 +348,7 @@ func settlePRs(ctx context.Context, gh *githubv39.Client, doc *Document, t *Tria
 		if _, _, err := gh.Issues.CreateComment(ctx, owner, repo, n, &githubv39.IssueComment{Body: &body}); err != nil {
 			return fmt.Errorf("commenting on pull request #%d: %w", n, err)
 		}
-		if pool {
+		if bot {
 			if _, _, err := gh.PullRequests.Edit(ctx, owner, repo, n, &githubv39.PullRequest{State: githubv39.String("closed")}); err != nil {
 				return fmt.Errorf("closing pull request #%d: %w", n, err)
 			}
@@ -352,7 +361,7 @@ func settlePRs(ctx context.Context, gh *githubv39.Client, doc *Document, t *Tria
 // closing references, which GitHub keeps).
 func closingPRs(ctx context.Context, gh *githubv39.Client, owner, repo string, num int) ([]closingPR, error) {
 	req, err := gh.NewRequest("POST", "graphql", map[string]any{
-		"query":     `query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){closedByPullRequestsReferences(first:50,includeClosedPrs:false){nodes{number updatedAt author{login}}}}}}`,
+		"query":     `query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){closedByPullRequestsReferences(first:50,includeClosedPrs:false){nodes{number updatedAt author{login __typename}}}}}}`,
 		"variables": map[string]any{"o": owner, "r": repo, "n": num},
 	})
 	if err != nil {
