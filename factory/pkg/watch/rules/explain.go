@@ -70,6 +70,10 @@ func (s Set) Explain(it Item, env Env) Explanation {
 			st.Skipped = "the item " + ex.Gate
 		case !r.IsEnabled():
 			st.Skipped = "off"
+		case env.Scan != "" && r.Name != env.Scan:
+			st.Skipped = "the item came from " + env.Scan + "'s scan, which decides that rule alone"
+		case r.Scan != nil && env.Scan != r.Name:
+			st.Skipped = "a scan rule: decided by its own scan, at its pace"
 		case ended:
 			st.Skipped = "the walk ended: the stop label"
 		case st.Exclusive && taken != "":

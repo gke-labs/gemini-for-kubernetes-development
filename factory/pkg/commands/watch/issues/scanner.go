@@ -164,6 +164,10 @@ type Config struct {
 	// the entity cache itself, which it must do when no pull request scanner is
 	// running to do it. See primeOpenPRs.
 	PrimeOpenPRs bool
+	// PaceState is the file the scan rules' pace (rules.Pace) is kept in,
+	// so a restart does not reset a rule's per-day; empty keeps it in
+	// memory.
+	PaceState string
 	// DryRun reports what would be queued without touching the queue or GitHub.
 	DryRun bool
 }
@@ -225,6 +229,8 @@ type Scanner struct {
 
 	// lastSweep is when the trigger-labelled sweep last completed successfully.
 	lastSweep time.Time
+	// paceLog is what the scan rules handed on (pace).
+	paceLog *paceLog
 }
 
 // New constructs a Scanner from its configuration and dependencies.
@@ -325,6 +331,9 @@ func (s *Scanner) ScanOnce(ctx context.Context) {
 			s.lastSweep = time.Now()
 			s.publishOpenIssues(labelled)
 		}
+		// The scan rules hand on what their pace allows; the issues they
+		// label are the next sweep's, by their labels.
+		s.scanRules(ctx)
 	}
 
 	klog.Infof("Running fast issue scan cycle...")

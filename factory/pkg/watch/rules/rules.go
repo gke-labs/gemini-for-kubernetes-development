@@ -81,6 +81,12 @@ type Rule struct {
 	Run Run `yaml:"run" json:"run"`
 	// Policy is the rule's dedupe, cooldown, give-up and ordering.
 	Policy Policy `yaml:"policy,omitempty" json:"policy,omitzero"`
+	// Scan is a rule that looks for its own issues: on the sweep it lists
+	// open issues in Scan's order and labels the first that hold, as many
+	// as its policy.pace allows - a backlog worked through a few at a time,
+	// each handed by its label to the rules that act on it. Such a rule is
+	// decided only by its scan, never on an issue another listing brought.
+	Scan *Scan `yaml:"scan,omitempty" json:"scan,omitempty"`
 
 	// Source is whose rule it is, SourceFactory or SourceRepo, and
 	// EnabledBy whose its Enabled is when a repository's toggle set it;
@@ -330,7 +336,35 @@ type Policy struct {
 	// on (a PR's conflict resolved by a change to its base) need not
 	// change the item itself.
 	Revisit string `yaml:"revisit,omitempty" json:"revisit,omitempty"`
+	// Pace bounds how fast a scan rule (Rule.Scan) hands issues on.
+	Pace *Pace `yaml:"pace,omitempty" json:"pace,omitempty"`
 }
+
+// Scan is what a scan rule lists: open issues, in Order.
+type Scan struct {
+	// Order is oldest: the lowest-numbered first.
+	Order string `yaml:"order" json:"order"`
+}
+
+// Pace is how many issues a scan rule hands on: while fewer than InFlight
+// open issues carry the label it adds (whoever added it - an issue labelled
+// by hand counts too), and no more than PerDay in any 24 hours. PerDay 0
+// pauses it.
+type Pace struct {
+	InFlight int `yaml:"in-flight" json:"inFlight"`
+	PerDay   int `yaml:"per-day" json:"perDay"`
+}
+
+// MaxPaceInFlight and MaxPacePerDay bound a pace: a scan is a trickle, not
+// a fan-out.
+const (
+	MaxPaceInFlight = 50
+	MaxPacePerDay   = 500
+)
+
+// scanPredicates are the predicates a scan rule may set: those the listing
+// itself carries, so its scan decides each issue with no read of its own.
+var scanPredicates = []string{"labels", "assignee", "author", "fanout", "graph", "questions"}
 
 // Cooldown is how long after a run, by its outcome, the rule waits before
 // it runs on the item again.
@@ -505,6 +539,7 @@ var enums = map[string][]string{
 	"acknowledge":  {AcknowledgeFeedback},
 	"since":        {"head", "human", "pause"},
 	"task":         {"none", "running"},
+	"scan.order":   {"oldest"},
 }
 
 func checkEnum(field, value string) error {
@@ -786,6 +821,9 @@ func (r *Rule) Validate() error {
 			return fail("policy.give-up: %v", err)
 		}
 	}
+	if err := r.validateScan(); err != nil {
+		return fail("%v", err)
+	}
 	switch {
 	case r.Order < 0:
 		return fail("order %d: want above 0", r.Order)
@@ -886,4 +924,51 @@ func (a ApplyActions) List() []string {
 		return nil
 	}
 	return strings.Split(string(a), ",")
+}
+
+// validateScan checks a scan rule: on issues, an order, predicates its
+// listing answers, labels and nothing else to write - literal ones, which
+// its pace counts - and a pace. A pace is a scan rule's alone.
+func (r *Rule) validateScan() error {
+	if r.Scan == nil {
+		if r.Policy.Pace != nil {
+			return errors.New("policy.pace paces a scan: the rule needs scan")
+		}
+		return nil
+	}
+	if r.On != OnIssue {
+		return errors.New("scan lists issues: the rule needs on: issue")
+	}
+	if r.Scan.Order == "" {
+		return errors.New("scan.order: want oldest")
+	}
+	if err := checkEnum("scan.order", r.Scan.Order); err != nil {
+		return err
+	}
+	for _, w := range append([]When{r.When}, r.When.AnyOf...) {
+		for _, p := range w.set() {
+			if p != "any-of" && !slices.Contains(scanPredicates, p) {
+				return fmt.Errorf("when.%s: a scan decides on what its listing carries (%s)", p, strings.Join(scanPredicates, ", "))
+			}
+		}
+	}
+	run := r.Run
+	if len(run.Label) == 0 || len(run.Unlabel) > 0 || run.Comment != "" || run.Assign != "" || run.Unassign != "" || run.Stop != nil || run.Drop {
+		return errors.New("run: a scan only labels, handing each issue to the rules that act on the label")
+	}
+	for _, l := range run.Label {
+		if strings.Contains(l, "{{") {
+			return fmt.Errorf("run.label %q: a scan's labels are spelled out, as its pace counts them", l)
+		}
+	}
+	p := r.Policy.Pace
+	switch {
+	case p == nil:
+		return errors.New("a scan needs policy.pace")
+	case p.InFlight < 1 || p.InFlight > MaxPaceInFlight:
+		return fmt.Errorf("policy.pace.in-flight %d: want 1 to %d", p.InFlight, MaxPaceInFlight)
+	case p.PerDay < 0 || p.PerDay > MaxPacePerDay:
+		return fmt.Errorf("policy.pace.per-day %d: want 0 (paused) to %d", p.PerDay, MaxPacePerDay)
+	}
+	return nil
 }

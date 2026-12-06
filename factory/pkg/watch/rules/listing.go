@@ -23,7 +23,8 @@ import (
 func (s Set) ListingLabels(kind string, env Env) []string {
 	var out []string
 	for _, r := range s {
-		if r.On != kind || !r.IsEnabled() || r.When.narrowed(env) {
+		// A scan rule lists its own (Rule.Scan).
+		if r.On != kind || !r.IsEnabled() || r.Scan != nil || r.When.narrowed(env) {
 			continue
 		}
 		for _, w := range append([]When{r.When}, r.When.AnyOf...) {
@@ -45,7 +46,7 @@ func (s Set) ListingLabels(kind string, env Env) []string {
 func (s Set) Unlisted(kind string, env Env) []string {
 	var out []string
 	for _, r := range s {
-		if r.On != kind || !r.IsEnabled() || r.When.narrowed(env) || len(r.When.listingLabels(env)) > 0 {
+		if r.On != kind || !r.IsEnabled() || r.Scan != nil || r.When.narrowed(env) || len(r.When.listingLabels(env)) > 0 {
 			continue
 		}
 		reached := len(r.When.AnyOf) > 0

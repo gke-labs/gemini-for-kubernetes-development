@@ -489,6 +489,18 @@ func (w *Watcher) ruleListingLabels(kind string) []string {
 	return labels
 }
 
+// paceStatePath is where the scan rules' pace persists: beside the shared
+// scan's snapshot (scan_pace.json), on the overseer's volume.
+func (w *Watcher) paceStatePath() string {
+	switch {
+	case w.ScanState != "":
+		return filepath.Join(filepath.Dir(w.ScanState), "scan_pace.json")
+	case w.QueueDir != "":
+		return filepath.Join(w.QueueDir, "scan_pace.json")
+	}
+	return ""
+}
+
 // scanStatePath is where the shared scan's snapshot persists: ScanState,
 // else scan_state.json in the queue directory. A snapshot left in the
 // queue directory from before ScanState moved it is moved along (or
@@ -545,6 +557,7 @@ func (w *Watcher) issueScannerConfig() issues.Config {
 		ListingLabels:   w.issueListingLabels,
 		ScanLimit:       w.ScanLimit,
 		MinNumber:       w.minIssueNumber(),
+		PaceState:       w.paceStatePath(),
 		PrimeOpenPRs:    !w.prsEnabled(),
 		DryRun:          w.loopDryRun(w.IssueMode),
 	}
