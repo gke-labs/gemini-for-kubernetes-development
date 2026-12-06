@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	githubv39 "github.com/google/go-github/v39/github"
 )
@@ -107,9 +108,18 @@ func applyClose(ctx context.Context, gh *githubv39.Client, doc *Document, dryRun
 			return err
 		}
 	}
+	prs, err := closingPRs(ctx, gh, owner, repo, num)
+	if err != nil {
+		return err
+	}
 	if issue.GetState() != "closed" {
 		if noted {
 			fmt.Fprintf(out, "%s was reopened after task %s closed it; leaving it open\n", doc.Target.URL, doc.Source.Task)
+			return nil
+		}
+		if pr, ok := activePR(prs, time.Now()); ok {
+			fmt.Fprintf(out, "Not closing %s: pull request #%d, which would close it, was updated %s (within %d days): it is being worked on\n",
+				doc.Target.URL, pr.Number, pr.UpdatedAt.Format(time.DateOnly), ActivePRDays)
 			return nil
 		}
 		fmt.Fprintf(out, "%s %s (%s)\n", doing(dryRun, "Closing", "close"), doc.Target.URL, closeWhy(t))
@@ -118,13 +128,18 @@ func applyClose(ctx context.Context, gh *githubv39.Client, doc *Document, dryRun
 				return err
 			}
 		}
-	} else if noted {
+	} else if noted || doc.Source.Task == "" {
 		fmt.Fprintf(out, "%s is already closed\n", doc.Target.URL)
-		return nil
-	} else if doc.Source.Task == "" {
-		fmt.Fprintf(out, "%s is already closed\n", doc.Target.URL)
-		return nil
+		return settlePRs(ctx, gh, doc, t, prs, owner, repo, num, dryRun, out)
 	}
+	if err := sayClosed(ctx, gh, doc, t, owner, repo, num, dryRun, out); err != nil {
+		return err
+	}
+	return settlePRs(ctx, gh, doc, t, prs, owner, repo, num, dryRun, out)
+}
+
+// sayClosed is the close action's note on the issue it closed.
+func sayClosed(ctx context.Context, gh *githubv39.Client, doc *Document, t *Triage, owner, repo string, num int, dryRun bool, out io.Writer) error {
 	note := closeNote(t)
 	fmt.Fprintf(out, "%s on %s: %s\n", doing(dryRun, "Commenting", "comment"), doc.Target.URL, note)
 	if dryRun {
@@ -244,4 +259,124 @@ func applyBlock(ctx context.Context, gh *githubv39.Client, doc *Document, dryRun
 		recorded = append(recorded, b)
 	}
 	return nil
+}
+
+type poolKey struct{}
+
+// WithPool is ctx for applies that tell the pool's pull requests from
+// others': the logins of factory's roles. Without one no pull request is
+// the pool's.
+func WithPool(ctx context.Context, logins []string) context.Context {
+	return context.WithValue(ctx, poolKey{}, logins)
+}
+
+func inPool(ctx context.Context, login string) bool {
+	logins, _ := ctx.Value(poolKey{}).([]string)
+	return slices.ContainsFunc(logins, func(l string) bool { return strings.EqualFold(l, login) })
+}
+
+// ActivePRDays is how recently a pull request that would close an issue
+// must have been updated for the close action to leave the issue open: it
+// is being worked on.
+const ActivePRDays = 90
+
+// closingPR is an open pull request that would close an issue.
+type closingPR struct {
+	Number    int       `json:"number"`
+	UpdatedAt time.Time `json:"updatedAt"`
+	Author    struct {
+		Login string `json:"login"`
+	} `json:"author"`
+}
+
+// activePR is the first of prs updated within ActivePRDays of now.
+func activePR(prs []closingPR, now time.Time) (closingPR, bool) {
+	for _, pr := range prs {
+		if now.Sub(pr.UpdatedAt) < ActivePRDays*24*time.Hour {
+			return pr, true
+		}
+	}
+	return closingPR{}, false
+}
+
+// settlePRs settles the open pull requests that would close the issue the
+// close action closed: the pool's closed with a comment saying why, anyone
+// else's commented on and left open. Once per task: a pull request with
+// the task's comment is skipped, so applying again does nothing new.
+func settlePRs(ctx context.Context, gh *githubv39.Client, doc *Document, t *Triage, prs []closingPR, owner, repo string, num int, dryRun bool, out io.Writer) error {
+	mark := ""
+	if doc.Source.Task != "" {
+		mark = fmt.Sprintf("<!-- factory:triage-close-pr task=%s issue=%d -->", doc.Source.Task, num)
+	}
+	for _, pr := range prs {
+		n := pr.Number
+		if mark != "" {
+			said, err := hasComment(ctx, gh, owner, repo, n, mark)
+			if err != nil {
+				return err
+			}
+			if said {
+				fmt.Fprintf(out, "#%d already has task %s's comment\n", n, doc.Source.Task)
+				continue
+			}
+		}
+		pool := inPool(ctx, pr.Author.Login)
+		var body string
+		if pool {
+			body = fmt.Sprintf("Closing this pull request: #%d, the issue it addresses, was closed by triage (%s). If the issue is reopened, this can be reopened too.", num, closeWhy(t))
+			fmt.Fprintf(out, "%s pull request #%d, the pool's, with a comment\n", doing(dryRun, "Closing", "close"), n)
+		} else {
+			body = fmt.Sprintf("#%d, the issue this pull request addresses, was closed by triage (%s). If this change is still wanted, please say so here or reopen the issue; the pull request is left open.", num, closeWhy(t))
+			fmt.Fprintf(out, "%s on pull request #%d (not the pool's: left open)\n", doing(dryRun, "Commenting", "comment"), n)
+		}
+		if dryRun {
+			continue
+		}
+		body = doc.Comment.withPrefix(body)
+		if mark != "" {
+			body += "\n\n" + mark
+		}
+		if _, _, err := gh.Issues.CreateComment(ctx, owner, repo, n, &githubv39.IssueComment{Body: &body}); err != nil {
+			return fmt.Errorf("commenting on pull request #%d: %w", n, err)
+		}
+		if pool {
+			if _, _, err := gh.PullRequests.Edit(ctx, owner, repo, n, &githubv39.PullRequest{State: githubv39.String("closed")}); err != nil {
+				return fmt.Errorf("closing pull request #%d: %w", n, err)
+			}
+		}
+	}
+	return nil
+}
+
+// closingPRs are the open pull requests that would close issue num (its
+// closing references, which GitHub keeps).
+func closingPRs(ctx context.Context, gh *githubv39.Client, owner, repo string, num int) ([]closingPR, error) {
+	req, err := gh.NewRequest("POST", "graphql", map[string]any{
+		"query":     `query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){closedByPullRequestsReferences(first:50,includeClosedPrs:false){nodes{number updatedAt author{login}}}}}}`,
+		"variables": map[string]any{"o": owner, "r": repo, "n": num},
+	})
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		Data struct {
+			Repository struct {
+				Issue struct {
+					ClosedByPullRequestsReferences struct {
+						Nodes []closingPR `json:"nodes"`
+					} `json:"closedByPullRequestsReferences"`
+				} `json:"issue"`
+			} `json:"repository"`
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if _, err := gh.Do(ctx, req, &resp); err != nil {
+		return nil, fmt.Errorf("listing the pull requests that would close #%d: %w", num, err)
+	}
+	if len(resp.Errors) > 0 {
+		return nil, fmt.Errorf("listing the pull requests that would close #%d: %s", num, resp.Errors[0].Message)
+	}
+	return resp.Data.Repository.Issue.ClosedByPullRequestsReferences.Nodes, nil
 }

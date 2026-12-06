@@ -139,6 +139,7 @@ func applyDocument(ctx context.Context, gh *githubv39.Client, d *taskoutput.Docu
 	// What an apply labels with (post-spec): the configured trigger
 	// label, or, with none configured, overseer/.
 	ctx = taskoutput.WithTriggerLabel(ctx, configuredTriggerLabel())
+	ctx = taskoutput.WithPool(ctx, configuredPool())
 	ctx = taskoutput.WithSessionLink(ctx, sessionLink(configuredSessionURL(), d, sandboxName))
 	var err error
 	verbs := taskoutput.SplitActions(verb)
@@ -194,6 +195,18 @@ func sessionLink(tmpl string, d *taskoutput.Document, sandboxName string) string
 		return ""
 	}
 	return strings.NewReplacer("{sandbox}", url.PathEscape(sandboxName), "{task}", url.PathEscape(task)).Replace(tmpl)
+}
+
+// configuredPool is the factory config's bot logins, every role's: whose
+// pull requests a triage's close closes rather than comments on.
+func configuredPool() []string {
+	var out []string
+	if cfg, err := config.LoadConfig(); err == nil && cfg != nil {
+		for _, r := range cfg.Roles {
+			out = append(out, r.Users...)
+		}
+	}
+	return out
 }
 
 func configuredSessionURL() string {
