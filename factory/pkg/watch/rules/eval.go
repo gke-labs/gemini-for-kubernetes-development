@@ -155,6 +155,9 @@ type Env struct {
 	// gated, the repository's history ignored. 0 gates none.
 	MinNumber int
 	Now       time.Time
+	// Scan is the scan rule whose scan brought the item (Rule.Scan): that
+	// rule alone is decided. Unset, every rule but a scan rule is.
+	Scan string `json:",omitempty"`
 }
 
 // Decision is what a rule decided for an item.

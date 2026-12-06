@@ -341,6 +341,12 @@ func rulePolicy(r *rules.Rule) string {
 	if p.Phase != 0 {
 		parts = append(parts, fmt.Sprintf("phase=%d", p.Phase))
 	}
+	if r.Scan != nil {
+		parts = append(parts, "scan="+r.Scan.Order)
+	}
+	if pc := p.Pace; pc != nil {
+		parts = append(parts, fmt.Sprintf("pace=%d/%dd", pc.InFlight, pc.PerDay))
+	}
 	if len(parts) == 0 {
 		return "-"
 	}

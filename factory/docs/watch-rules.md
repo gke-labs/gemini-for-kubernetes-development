@@ -100,7 +100,8 @@ linked to the issue for fix. A rule does not say which; see
 | `exclusive` | `true`, `false`; unset: a recipe rule `true`, GitHub writes `false` | Whether the rule takes the item: of the rules that do, only the first that holds is decided. See [Order](#order). |
 | `when` | predicates | The condition. See [`when`](#when-the-predicates). |
 | `run` | a recipe, or GitHub writes | The action. See [`run`](#run-the-action). |
-| `policy` | see below | Dedupe, cooldown, give-up and ordering. See [`policy`](#policy). |
+| `policy` | see below | Dedupe, cooldown, give-up, ordering and a scan's pace. See [`policy`](#policy). |
+| `scan` | `{order: oldest}` | The rule lists its own issues and hands them on at its pace. See [A scan: a backlog at a pace](#a-scan-a-backlog-at-a-pace). |
 
 ---
 
@@ -372,6 +373,7 @@ engine does not fill in there is an error when the rule loads.
 | `give-up` | see below | when the rule stops trying and stops the item |
 | `phase` | a number | its tasks' order in the queue, after the priority label: lower first |
 | `revisit` | `every-scan` | look at the item again every scan once the rule is decided, rather than skipping it until it changes: what the rule waits on need not change the item (the prebaked conflict: resolving it upstream does not touch the PR) |
+| `pace` | `{in-flight: N, per-day: M}` | a scan rule's alone: how many issues it hands on. See [A scan](#a-scan-a-backlog-at-a-pace). |
 
 ### `cooldown`
 
@@ -416,6 +418,45 @@ values). On a PR, `{{closing-issue-assignees}}` hands the paused PR to the
 human assignees of the issues it closes, so it has a person to look at it:
 the built-in `ci` and `comments` give-ups do, as `inactive` does with its
 `run.stop` and `run.assign`. A give-up without `assign` assigns nobody.
+
+### A scan: a backlog at a pace
+
+A rule with `scan` works through a backlog: on each full listing (every
+10 minutes) it lists open issues oldest first and labels the first that
+hold, as many as its `pace` leaves room for. The label hands each issue to
+the rules that act on it, which pick it up by that label like an issue
+labelled by hand. For example, KCC's untriaged issues, a few at a time,
+handed to its `issue-triage` rule:
+
+```yaml
+# .agents/watch/issue-triage-backlog.yaml
+name: issue-triage-backlog
+on: issue
+order: 7
+scan: {order: oldest}
+when:
+  labels:
+    none: [overseer/triaged, overseer/triage, workflow/greenfield, workflow/brownfield]
+run:
+  label: [overseer/triage]
+policy:
+  pace: {in-flight: 2, per-day: 12}
+```
+
+- **Pace.** `in-flight`: it labels only while fewer open issues carry its
+  label than that - whoever labelled them, so issues labelled by hand
+  count, and the backlog backs off while they wait. `per-day`: at most that
+  many in any 24 hours, kept in a file beside the shared scan's snapshot
+  (`scan_pace.json`), so a restart does not reset it. `per-day: 0` pauses
+  it. Bounds: `in-flight` 1 to 50, `per-day` 0 to 500.
+- **Only its scan decides it.** An issue another listing brings is not
+  labelled by a scan rule, and an issue its scan brings is decided by that
+  rule alone.
+- **What it may say.** `on: issue`; in `when`, only what the listing
+  carries (`labels`, `assignee`, `author`, `fanout`, `graph`, `questions`);
+  in `run`, only `label`, spelled out (no placeholders: the pace counts
+  them). The stop label and `minNumber` hold as everywhere.
+- **How far.** A sweep pages at most the oldest 2000 open issues.
 
 ---
 

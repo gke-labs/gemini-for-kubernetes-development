@@ -141,6 +141,21 @@ func TestValidateErrors(t *testing.T) {
 		{"any-of predicate of another kind", strings.Replace(base, "when:\n", "when:\n  any-of: [{checks: failing}, {linked-pr: none}]\n", 1), "when.any-of[1].linked-pr is not a predicate of a rule on pr"},
 		{"closes without labels", strings.Replace(base, "when:\n", "when:\n  closes: {}\n", 1), "closes needs labels"},
 
+		// A scan rule: on issues, labels only, a pace; a pace a scan's alone.
+		{"scan", scanRule, ""},
+		{"scan on pr", strings.Replace(scanRule, "on: issue", "on: pr", 1), "the rule needs on: issue"},
+		{"scan without order", strings.Replace(scanRule, "scan: {order: oldest}", "scan: {}", 1), "scan.order: want oldest"},
+		{"scan newest", strings.Replace(scanRule, "order: oldest", "order: newest", 1), `scan.order: "newest" is not one of oldest`},
+		{"scan without pace", strings.Replace(scanRule, "policy: {pace: {in-flight: 2, per-day: 12}}\n", "", 1), "a scan needs policy.pace"},
+		{"pace without scan", strings.Replace(scanRule, "scan: {order: oldest}\n", "", 1), "policy.pace paces a scan"},
+		{"scan with a recipe", strings.Replace(scanRule, "run: {label: [overseer/triage]}", "run: {recipe: triage}", 1), "a scan only labels"},
+		{"scan that comments", strings.Replace(scanRule, "run: {label: [overseer/triage]}", "run: {label: [overseer/triage], comment: hi}", 1), "a scan only labels"},
+		{"scan with a placeholder label", strings.Replace(scanRule, "[overseer/triage]}", "[\"{{trigger}}/triage\"]}", 1), "a scan's labels are spelled out"},
+		{"scan on a read fact", strings.Replace(scanRule, "when: {", "when: {linked-pr: none, ", 1), "when.linked-pr: a scan decides on what its listing carries"},
+		{"scan in-flight 0", strings.Replace(scanRule, "in-flight: 2", "in-flight: 0", 1), "in-flight 0: want 1 to 50"},
+		{"scan paused", strings.Replace(scanRule, "per-day: 12", "per-day: 0", 1), ""},
+		{"scan per-day too high", strings.Replace(scanRule, "per-day: 12", "per-day: 501", 1), "per-day 501: want 0 (paused) to 500"},
+
 		// The counts' resets, the cooldown's reset and skip.
 		{"since a list", base + "policy:\n  give-up: {attempts: 3, since: [head, human, pause]}\n", ""},
 		{"since unknown", base + "policy:\n  give-up: {attempts: 3, since: [head, moon]}\n", `since: "moon"`},
@@ -420,5 +435,41 @@ func TestNeedsAndUnknownFacts(t *testing.T) {
 	held.Unknown = []string{FactWorkflowDefinition, FactConnectedPR}
 	if got := set.Needs(held, env); len(got) != 0 {
 		t.Errorf("cooling down: needs %v, want nothing more read", got)
+	}
+}
+
+const scanRule = "name: backlog\non: issue\norder: 7\nscan: {order: oldest}\nwhen: {labels: {none: [overseer/triaged, overseer/triage]}}\nrun: {label: [overseer/triage]}\npolicy: {pace: {in-flight: 2, per-day: 12}}\n"
+
+// A scan rule is decided by its scan alone: skipped on any other walk,
+// and on its scan's walk the only rule decided.
+func TestScanRuleWalk(t *testing.T) {
+	r, err := Parse([]byte(scanRule))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := Parse([]byte("name: tag\non: issue\nwhen: {labels: {none: [seen]}}\nrun: {label: [seen]}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := Set{r, other}
+	it := Item{Kind: OnIssue, Number: 5}
+	names := func(ds []Decision) []string {
+		var out []string
+		for _, d := range ds {
+			out = append(out, d.Rule)
+		}
+		return out
+	}
+	if got := names(set.Decide(it, Env{})); len(got) != 1 || got[0] != "tag" {
+		t.Errorf("an ordinary walk decided %v, want [tag]", got)
+	}
+	if got := names(set.Decide(it, Env{Scan: "backlog"})); len(got) != 1 || got[0] != "backlog" {
+		t.Errorf("the scan's walk decided %v, want [backlog]", got)
+	}
+	if got := set.ListingLabels(OnIssue, Env{}); len(got) != 0 {
+		t.Errorf("a scan rule's labels are listed: %v", got)
+	}
+	if got := set.Unlisted(OnIssue, Env{}); slices.Contains(got, "backlog") {
+		t.Errorf("a scan rule counted as unlisted: %v", got)
 	}
 }
