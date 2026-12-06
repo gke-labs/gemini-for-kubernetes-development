@@ -183,9 +183,9 @@ func TestScanRulePausedDryAndMinNumber(t *testing.T) {
 	if got := dry.took(); len(got) != 0 || dry.s.pace().count("triage-backlog", time.Now()) != 0 {
 		t.Errorf("dry, it labelled %v", got)
 	}
-	min := newBacklogScan(t, repo, 3, 10, "", Config{MinNumber: 7})
-	min.s.scanRules(ctx)
-	if got := min.took(); !slices.Equal(got, []int{8, 9}) {
+	from7 := newBacklogScan(t, repo, 3, 10, "", Config{MinNumber: 7})
+	from7.s.scanRules(ctx)
+	if got := from7.took(); !slices.Equal(got, []int{8, 9}) {
 		t.Errorf("with minNumber 7 it labelled %v, want [8 9]", got)
 	}
 }
