@@ -101,7 +101,7 @@ linked to the issue for fix. A rule does not say which; see
 | `when` | predicates | The condition. See [`when`](#when-the-predicates). |
 | `run` | a recipe, or GitHub writes | The action. See [`run`](#run-the-action). |
 | `policy` | see below | Dedupe, cooldown, give-up, ordering and a scan's pace. See [`policy`](#policy). |
-| `scan` | `{order: oldest}` | The rule lists its own issues and hands them on at its pace. See [A scan: a backlog at a pace](#a-scan-a-backlog-at-a-pace). |
+| `scan` | `{order: oldest}` or `{order: newest}` | The rule lists its own issues and hands them on at its pace: by their `priority/<level>` label, then oldest (or newest) first. See [A scan: a backlog at a pace](#a-scan-a-backlog-at-a-pace). |
 
 ---
 
@@ -195,7 +195,7 @@ the merge queue get nothing from any rule.
 | `linked-pr` | `none`, `open` | no open PR closes the issue; one does (a closing reference such as "Fixes #N", from the PR listing the scan already has) |
 | `connected-pr` | `none`, `open` | no open PR is linked to the issue, by a closing reference or GitHub's sidebar link; one is. Read from the issue's timeline, one call per issue, so only when a rule that could otherwise step asks for it |
 | `workflow` | `none`, `any`, `missing` | the issue's body names no workflow definition; it names one it can load; it names one that cannot be loaded (missing, or not a workflow it can run) |
-| `opened-by` | `watcher` | the watcher's own login opened it |
+| `opened-by` | `watcher`, `bot`, `human` | `watcher`: the watcher's own login opened it. `bot`: a bot did - the watcher, one of the pool, a GitHub App (`renovate[bot]`), or a login ending `-bot` or `-robot`, whatever its standing in the repository. `human`: anyone else, a person |
 | `fanout` | `true`, `false` | it is a fan-out's parent (the fanout label): the fan-out controller's, never fixed itself. A child is an ordinary issue, created when it is to be worked on |
 | `graph` | `true`, `false` | it is an issue graph's parent (the graph label): the graph controller's, never fixed itself. A child is an ordinary issue, created when its step is ready ([issue graphs](../design/issue-graph.md)) |
 | `questions` | `none`, `open` | the issue's own description still asks: its `## Questions` section has a question with no box ticked (open), or not. From the issue's body, no read of its own. The prebaked `fix` says `none`: an issue waits on its questions, then is fixed |
@@ -422,7 +422,7 @@ the built-in `ci` and `comments` give-ups do, as `inactive` does with its
 ### A scan: a backlog at a pace
 
 A rule with `scan` works through a backlog: on each full listing (every
-10 minutes) it lists open issues oldest first and labels the first that
+10 minutes) it lists open issues in its `order` and labels the first that
 hold, as many as its `pace` leaves room for. The label hands each issue to
 the rules that act on it, which pick it up by that label like an issue
 labelled by hand. For example, KCC's untriaged issues, a few at a time,
@@ -453,10 +453,21 @@ policy:
   labelled by a scan rule, and an issue its scan brings is decided by that
   rule alone.
 - **What it may say.** `on: issue`; in `when`, only what the listing
-  carries (`labels`, `assignee`, `author`, `fanout`, `graph`, `questions`);
+  carries (`labels`, `assignee`, `author`, `opened-by`, `fanout`, `graph`,
+  `questions`);
   in `run`, only `label`, spelled out (no placeholders: the pace counts
   them). The stop label and `minNumber` hold as everywhere.
-- **How far.** A sweep pages at most the oldest 2000 open issues.
+- **Order.** By the issue's `priority/<level>` label first - `critical`,
+  `urgent`, `important`, `high`, `medium`, then an issue with no level,
+  then `low` - and within a level by `order`: `oldest`, the
+  lowest-numbered first, or `newest`, the most recently opened first. The levels rank as the task queue ranks them,
+  except that an explicit `medium` goes ahead of no level, so labelling
+  issues `priority/high` (or any level) is how a person puts them at the
+  front of a backlog the rule works through anyway. With no priority
+  labels it is plain oldest (or newest) first.
+- **How far.** A sweep pages at most 2000 open issues - the oldest 2000,
+  or by `newest` the newest - all of them before it decides any, so a
+  high-priority issue anywhere in those 2000 goes first.
 
 ---
 

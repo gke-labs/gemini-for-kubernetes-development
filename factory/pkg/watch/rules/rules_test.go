@@ -144,8 +144,9 @@ func TestValidateErrors(t *testing.T) {
 		// A scan rule: on issues, labels only, a pace; a pace a scan's alone.
 		{"scan", scanRule, ""},
 		{"scan on pr", strings.Replace(scanRule, "on: issue", "on: pr", 1), "the rule needs on: issue"},
-		{"scan without order", strings.Replace(scanRule, "scan: {order: oldest}", "scan: {}", 1), "scan.order: want oldest"},
-		{"scan newest", strings.Replace(scanRule, "order: oldest", "order: newest", 1), `scan.order: "newest" is not one of oldest`},
+		{"scan without order", strings.Replace(scanRule, "scan: {order: oldest}", "scan: {}", 1), "scan.order: want oldest or newest"},
+		{"scan newest", strings.Replace(scanRule, "order: oldest", "order: newest", 1), ""},
+		{"scan by priority", strings.Replace(scanRule, "order: oldest", "order: priority", 1), `scan.order: "priority" is not one of oldest, newest`},
 		{"scan without pace", strings.Replace(scanRule, "policy: {pace: {in-flight: 2, per-day: 12}}\n", "", 1), "a scan needs policy.pace"},
 		{"pace without scan", strings.Replace(scanRule, "scan: {order: oldest}\n", "", 1), "policy.pace paces a scan"},
 		{"scan with a recipe", strings.Replace(scanRule, "run: {label: [overseer/triage]}", "run: {recipe: triage}", 1), "a scan only labels"},

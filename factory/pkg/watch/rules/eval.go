@@ -292,8 +292,15 @@ func (w When) holds(r *Rule, it Item, env Env, runs []PastRun) bool {
 			return false
 		}
 	}
-	if w.OpenedBy == "watcher" && (env.Watcher == "" || !strings.EqualFold(it.Author, env.Watcher)) {
-		return false
+	switch w.OpenedBy {
+	case OpenedByWatcher:
+		if env.Watcher == "" || !strings.EqualFold(it.Author, env.Watcher) {
+			return false
+		}
+	case OpenedByBot, OpenedByHuman:
+		if IsBotAuthor(it.Author, env) != (w.OpenedBy == OpenedByBot) {
+			return false
+		}
 	}
 	if w.Fanout != nil && it.FanoutParent != *w.Fanout {
 		return false

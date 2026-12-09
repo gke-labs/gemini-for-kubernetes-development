@@ -196,6 +196,9 @@ func factOf(predicate string, it Item, env Env, runs []PastRun) string {
 	case "author":
 		return "author " + orNone(it.Author) + " (" + AuthorKind(it, env) + ")"
 	case "opened-by":
+		if IsBotAuthor(it.Author, env) {
+			return "author " + orNone(it.Author) + " (a bot)"
+		}
 		return "author " + orNone(it.Author)
 	case "last-run":
 		last, ok := lastRun(runs)

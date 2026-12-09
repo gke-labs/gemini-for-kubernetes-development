@@ -23,6 +23,29 @@ const (
 	AuthorExternal     = "external"
 )
 
+// What opened an issue, for the opened-by predicate: the watcher's own
+// login; any bot (IsBotAuthor); anyone else - a person.
+const (
+	OpenedByWatcher = "watcher"
+	OpenedByBot     = "bot"
+	OpenedByHuman   = "human"
+)
+
+// IsBotAuthor is whether login is a bot's: the watcher's or one of the
+// pool's; a GitHub App's (the REST API's "[bot]" suffix: renovate[bot]);
+// or an account named like one (-bot, -robot), as the triage's close of
+// closing PRs tells a bot (taskoutput). An empty login is no one's, not a
+// bot's. Unlike the author kinds, it does not ask GitHub's standing: a bot
+// that is an organization member is still a bot.
+func IsBotAuthor(login string, env Env) bool {
+	if login == "" {
+		return false
+	}
+	l := strings.ToLower(login)
+	return strings.EqualFold(login, env.Watcher) || anyIn([]string{login}, env.Pool) ||
+		strings.HasSuffix(l, "[bot]") || strings.HasSuffix(l, "-bot") || strings.HasSuffix(l, "-robot")
+}
+
 // Authors are the kinds of author a rule admits: one or a list.
 type Authors []string
 

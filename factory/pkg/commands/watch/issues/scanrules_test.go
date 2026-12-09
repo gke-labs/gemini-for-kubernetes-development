@@ -23,8 +23,8 @@ import (
 const backlogRule = `name: triage-backlog
 on: issue
 order: 7
-scan: {order: oldest}
-when: {labels: {none: [overseer/triaged, overseer/triage]}}
+scan: {order: %ORDER%}
+when: {labels: {none: [overseer/triaged, overseer/triage]}%WHEN%}
 run: {label: [overseer/triage]}
 policy: {pace: {in-flight: %IN%, per-day: %DAY%}}
 `
@@ -41,11 +41,18 @@ type backlogScan struct {
 
 func newBacklogScan(t *testing.T, repo *scantest.Repo, inFlight, perDay int, paceFile string, cfg Config) *backlogScan {
 	t.Helper()
+	return newScanWhen(t, repo, rules.ScanOldest, "", inFlight, perDay, paceFile, cfg)
+}
+
+// newScanWhen is newBacklogScan with the order given and when
+// (", opened-by: human") added to its rule's condition.
+func newScanWhen(t *testing.T, repo *scantest.Repo, order, when string, inFlight, perDay int, paceFile string, cfg Config) *backlogScan {
+	t.Helper()
 	base, err := rules.Builtin()
 	if err != nil {
 		t.Fatal(err)
 	}
-	y := strings.NewReplacer("%IN%", strconv.Itoa(inFlight), "%DAY%", strconv.Itoa(perDay)).Replace(backlogRule)
+	y := strings.NewReplacer("%ORDER%", order, "%WHEN%", when, "%IN%", strconv.Itoa(inFlight), "%DAY%", strconv.Itoa(perDay)).Replace(backlogRule)
 	own, err := rules.LoadFiles(map[string][]byte{"triage-backlog.yaml": []byte(y)})
 	if err != nil {
 		t.Fatal(err)
@@ -138,6 +145,99 @@ func TestScanRuleOldestFirstAtItsPace(t *testing.T) {
 	b.s.scanRules(ctx)
 	if got := b.took(); !slices.Equal(got, []int{8, 9}) {
 		t.Fatalf("after two were done it labelled %v, want [8 9]", got)
+	}
+}
+
+// A scan hands on by the issue's priority/<level> label first - critical,
+// high, medium, then none, then low - the oldest first within a level, and
+// past what oldest first alone would reach in its room; done, in flight and
+// stopped issues are still skipped.
+func TestScanRuleByPriority(t *testing.T) {
+	ctx := context.Background()
+	repo := scantest.NewRepo("test-owner", "test-repo")
+	seedBacklog(repo)
+	start := time.Now().Add(-500 * time.Hour)
+	put := func(n int, labels ...string) {
+		repo.Put(scantest.Item{Number: n, Author: "someone", Association: "NONE", Labels: labels,
+			Created: start.Add(time.Duration(n) * time.Hour), Updated: start.Add(time.Duration(n) * time.Hour)})
+	}
+	put(10, "priority/low")
+	put(11, "priority/medium")
+	put(12, "priority/high", "bug")
+	put(13, "priority/critical")
+	put(14, "priority/high")
+	put(15, "priority/critical", "overseer/triaged") // done
+	put(16, "priority/critical", "overseer/stop")    // stopped
+	// Room for 6 beside #7 in flight: 3, 6, 8 and 9 have no level.
+	b := newScanWhen(t, repo, rules.ScanOldest, "", 7, 50, "", Config{})
+	b.s.scanRules(ctx)
+	if got, want := b.took(), []int{13, 12, 14, 11, 3, 6}; !slices.Equal(got, want) {
+		t.Fatalf("by priority it labelled %v, want %v", got, want)
+	}
+	b.s.scanRules(ctx)
+	if got := b.took(); len(got) != 0 {
+		t.Fatalf("with its in-flight full it labelled %v", got)
+	}
+	for _, n := range []int{13, 12, 14, 11, 3, 6, 7} {
+		repo.Update(n, time.Now(), func(it *scantest.Item) { it.Labels = []string{"overseer/triaged"} })
+	}
+	b.s.scanRules(ctx)
+	if got, want := b.took(), []int{8, 9, 10}; !slices.Equal(got, want) {
+		t.Fatalf("after those were done it labelled %v, want %v: none before low", got, want)
+	}
+}
+
+// order: newest goes newest first within a level, priority still first.
+func TestScanRuleNewestFirst(t *testing.T) {
+	ctx := context.Background()
+	repo := scantest.NewRepo("test-owner", "test-repo")
+	seedBacklog(repo)
+	repo.Update(3, time.Now(), func(it *scantest.Item) { it.Labels = []string{"priority/high"} })
+	b := newScanWhen(t, repo, rules.ScanNewest, "", 4, 50, "", Config{})
+	b.s.scanRules(ctx)
+	if got, want := b.took(), []int{3, 9, 8}; !slices.Equal(got, want) {
+		t.Fatalf("newest first it labelled %v, want %v: #3 (high), then the newest", got, want)
+	}
+}
+
+// opened-by: human leaves the bots' issues - a GitHub App's, one named
+// like a bot, the pool's - to the rules that work on them, even a
+// high-priority one.
+func TestScanRuleOpenedByHuman(t *testing.T) {
+	ctx := context.Background()
+	repo := scantest.NewRepo("test-owner", "test-repo")
+	seedBacklog(repo)
+	start := time.Now().Add(-500 * time.Hour)
+	put := func(n int, author string, labels ...string) {
+		repo.Put(scantest.Item{Number: n, Author: author, Association: "MEMBER", Labels: labels,
+			Created: start.Add(time.Duration(n) * time.Hour), Updated: start.Add(time.Duration(n) * time.Hour)})
+	}
+	put(10, "renovate[bot]")
+	put(11, "feynman-agent-bot", "priority/high")
+	put(12, "bot1", "priority/critical") // the pool's
+	put(13, "a-person", "priority/high")
+	b := newScanWhen(t, repo, rules.ScanOldest, ", opened-by: human", 50, 50, "", Config{})
+	b.s.scanRules(ctx)
+	if got, want := b.took(), []int{13, 3, 6, 8, 9}; !slices.Equal(got, want) {
+		t.Fatalf("opened-by human labelled %v, want %v: no bot's issue", got, want)
+	}
+}
+
+func TestScanPriorityRank(t *testing.T) {
+	rank := func(names ...string) int {
+		var ls []*githubv39.Label
+		for _, n := range names {
+			ls = append(ls, &githubv39.Label{Name: githubv39.String(n)})
+		}
+		return scanPriorityRank(ls)
+	}
+	order := []int{rank("priority/critical"), rank("priority/urgent"), rank("priority/important"), rank("priority/high"),
+		rank("priority/medium"), rank("bug"), rank("priority/low")}
+	if !slices.IsSorted(order) || len(slices.Compact(slices.Clone(order))) != len(order) {
+		t.Errorf("ranks %v: want critical < urgent < important < high < medium < none < low", order)
+	}
+	if rank("priority/Medium") != rank("priority/medium") {
+		t.Errorf("a level is matched in any case, as the queue does")
 	}
 }
 
