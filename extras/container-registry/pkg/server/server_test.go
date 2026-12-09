@@ -109,6 +109,99 @@ func TestBlobUpload(t *testing.T) {
 	}
 }
 
+// TestBlobUploadModes pushes the same blob each way the OCI distribution
+// spec allows an upload to be closed: the PUT may carry the last chunk, or
+// the whole blob (a monolithic upload, as containerd, BuildKit and ORAS
+// push).
+func TestBlobUploadModes(t *testing.T) {
+	data := []byte("hello world")
+	digest := "sha256:b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+
+	tests := []struct {
+		name    string
+		patches [][]byte
+		put     []byte
+	}{
+		{name: "chunked, empty PUT", patches: [][]byte{data[:5], data[5:]}},
+		{name: "monolithic PUT", put: data},
+		{name: "last chunk in PUT", patches: [][]byte{data[:5]}, put: data[5:]},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := NewServer(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			rr := serve(s, http.MethodPost, "/v2/test-repo/blobs/uploads/", nil)
+			if rr.Code != http.StatusAccepted {
+				t.Fatalf("POST: status = %d, want %d", rr.Code, http.StatusAccepted)
+			}
+			location := rr.Header().Get("Location")
+
+			for i, chunk := range tc.patches {
+				rr = serve(s, http.MethodPatch, location, chunk)
+				if rr.Code != http.StatusAccepted {
+					t.Fatalf("PATCH %d: status = %d, want %d", i, rr.Code, http.StatusAccepted)
+				}
+			}
+
+			rr = serve(s, http.MethodPut, location+"?digest="+digest, tc.put)
+			if rr.Code != http.StatusCreated {
+				t.Fatalf("PUT: status = %d, want %d (body: %q)", rr.Code, http.StatusCreated, rr.Body.String())
+			}
+			if got := rr.Header().Get("Docker-Content-Digest"); got != digest {
+				t.Errorf("PUT: Docker-Content-Digest = %q, want %q", got, digest)
+			}
+
+			rr = serve(s, http.MethodGet, "/v2/test-repo/blobs/"+digest, nil)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("GET: status = %d, want %d", rr.Code, http.StatusOK)
+			}
+			if !bytes.Equal(rr.Body.Bytes(), data) {
+				t.Errorf("GET: body = %q, want %q", rr.Body.Bytes(), data)
+			}
+		})
+	}
+}
+
+func TestBlobUploadDigestMismatch(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The digest of "hello world", for a body that is not.
+	digest := "sha256:b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+
+	rr := serve(s, http.MethodPost, "/v2/test-repo/blobs/uploads/", nil)
+	location := rr.Header().Get("Location")
+
+	rr = serve(s, http.MethodPut, location+"?digest="+digest, []byte("goodbye world"))
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("PUT: status = %d, want %d", rr.Code, http.StatusBadRequest)
+	}
+
+	rr = serve(s, http.MethodHead, "/v2/test-repo/blobs/"+digest, nil)
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("HEAD: status = %d, want %d", rr.Code, http.StatusNotFound)
+	}
+
+	// The upload is over: a retry has to start a new one.
+	rr = serve(s, http.MethodPut, location+"?digest="+digest, []byte("hello world"))
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("PUT again: status = %d, want %d", rr.Code, http.StatusNotFound)
+	}
+}
+
+// serve sends one request to s and returns what it answered.
+func serve(s *Server, method, target string, body []byte) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, target, bytes.NewReader(body))
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, req)
+	return rr
+}
+
 func TestPathTraversalRejected(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("", "registry-traversal-test-*")
 	if err != nil {

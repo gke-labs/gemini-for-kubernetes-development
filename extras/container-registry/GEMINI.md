@@ -13,7 +13,7 @@ This service implements a minimal OCI container registry tailored for the Gemini
 
 ## Implementation Strategy
 
-1. **OCI v2 API**: Support the basic flow of `POST` (upload start) -> `PATCH` (upload chunk) -> `PUT` (upload finish) for blobs, and `PUT` for manifests.
+1. **OCI v2 API**: Support the basic flow of `POST` (upload start) -> `PATCH` (upload chunk) -> `PUT` (upload finish) for blobs, and `PUT` for manifests. The finishing `PUT` may carry the last chunk, or the whole blob with no `PATCH` at all (a monolithic upload, as containerd, BuildKit and ORAS push).
 2. **Authentication**:
     - Validate `Authorization: Bearer <token>` header.
     - The token should be validated against the environment it's running in (e.g., checking if it's a valid GitHub token for the assigned user).
