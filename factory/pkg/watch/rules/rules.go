@@ -182,7 +182,7 @@ type When struct {
 	// read of its own, made only for a rule that asks (Set.Needs).
 	ConnectedPR string `yaml:"connected-pr,omitempty" json:"connected-pr,omitempty"` // none | open
 	Workflow    string `yaml:"workflow,omitempty" json:"workflow,omitempty"`         // none | any (one it can load) | missing (one it cannot)
-	OpenedBy    string `yaml:"opened-by,omitempty" json:"opened-by,omitempty"`       // watcher
+	OpenedBy    string `yaml:"opened-by,omitempty" json:"opened-by,omitempty"`       // watcher | bot | human (IsBotAuthor)
 	// Fanout is whether the issue is a fan-out's parent (it carries the
 	// fanout label): the fan-out controller's, never fixed itself. Its
 	// children are ordinary issues, created when they are to be worked on.
@@ -342,9 +342,19 @@ type Policy struct {
 
 // Scan is what a scan rule lists: open issues, in Order.
 type Scan struct {
-	// Order is oldest: the lowest-numbered first.
+	// Order is oldest (ScanOldest), the lowest-numbered first, or newest
+	// (ScanNewest), the most recently opened first - within a priority
+	// level. A scan always goes by the issue's priority/<level> label
+	// first: critical, urgent, important, high, medium, then an issue
+	// without one, then low.
 	Order string `yaml:"order" json:"order"`
 }
+
+// The scan orders (Scan.Order), within a priority level.
+const (
+	ScanOldest = "oldest"
+	ScanNewest = "newest"
+)
 
 // Pace is how many issues a scan rule hands on: while fewer than InFlight
 // open issues carry the label it adds (whoever added it - an issue labelled
@@ -364,7 +374,7 @@ const (
 
 // scanPredicates are the predicates a scan rule may set: those the listing
 // itself carries, so its scan decides each issue with no read of its own.
-var scanPredicates = []string{"labels", "assignee", "author", "fanout", "graph", "questions"}
+var scanPredicates = []string{"labels", "assignee", "author", "opened-by", "fanout", "graph", "questions"}
 
 // Cooldown is how long after a run, by its outcome, the rule waits before
 // it runs on the item again.
@@ -529,7 +539,7 @@ var enums = map[string][]string{
 	"plan":         {"none", "pr", "graph", "asking", "replanning"},
 	"questions":    {"none", "open"},
 	"workflow":     {"none", "any", "missing"},
-	"opened-by":    {"watcher"},
+	"opened-by":    {OpenedByWatcher, OpenedByBot, OpenedByHuman},
 	"checks":       {"failing", "pending", "green"},
 	"feedback":     {"new-trusted", "none"},
 	"last-run":     {"failed"},
@@ -539,7 +549,7 @@ var enums = map[string][]string{
 	"acknowledge":  {AcknowledgeFeedback},
 	"since":        {"head", "human", "pause"},
 	"task":         {"none", "running"},
-	"scan.order":   {"oldest"},
+	"scan.order":   {ScanOldest, ScanNewest},
 }
 
 func checkEnum(field, value string) error {
@@ -940,7 +950,7 @@ func (r *Rule) validateScan() error {
 		return errors.New("scan lists issues: the rule needs on: issue")
 	}
 	if r.Scan.Order == "" {
-		return errors.New("scan.order: want oldest")
+		return errors.New("scan.order: want oldest or newest")
 	}
 	if err := checkEnum("scan.order", r.Scan.Order); err != nil {
 		return err

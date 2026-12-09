@@ -8,12 +8,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	githubv39 "github.com/google/go-github/v39/github"
 	"k8s.io/klog/v2"
 
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/watch/act"
+	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/watch/api"
+	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/watch/concurrency"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/watch/conventions"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/watch/rules"
 )
@@ -35,9 +38,11 @@ func (s *Scanner) scanRules(ctx context.Context) {
 	}
 }
 
-// scanRule lists open issues oldest first and labels, as r says, the
-// first that r holds for, as many as its pace leaves room for. It stops
-// at the pace, at the end of the listing, or at maxScanPages.
+// scanRule lists open issues in r's order - by priority (scanPriorityRank),
+// then oldest or newest first within a level (rules.Scan.Order) - and labels, as r says, the first that
+// r holds for, as many as its pace leaves room for. It lists them all (to
+// maxScanPages) before it decides any, as a high-priority issue may be
+// anywhere in the listing, and stops at the pace or the end.
 func (s *Scanner) scanRule(ctx context.Context, r *rules.Rule) error {
 	room, why, err := s.paceRoom(ctx, r)
 	if err != nil {
@@ -47,34 +52,69 @@ func (s *Scanner) scanRule(ctx context.Context, r *rules.Rule) error {
 		klog.Infof("Scan rule %s hands on nothing this sweep: %s", r.Name, why)
 		return nil
 	}
+	issues, err := s.listOpen(ctx, r.Scan.Order)
+	if err != nil {
+		return err
+	}
+	// Stable: within a level in r's order, as listed.
+	slices.SortStableFunc(issues, func(a, b *githubv39.Issue) int {
+		return scanPriorityRank(a.Labels) - scanPriorityRank(b.Labels)
+	})
+	handed := 0
+	for _, issue := range issues {
+		if s.scanIssue(ctx, r, issue) {
+			handed++
+			if handed == room {
+				klog.Infof("Scan rule %s handed on %d issues; its pace is full (%s)", r.Name, handed, why)
+				return nil
+			}
+		}
+	}
+	klog.Infof("Scan rule %s handed on %d issues of the %d its pace allowed: no more hold", r.Name, handed, room)
+	return nil
+}
+
+// listOpen is the open issues (and pull requests, which the scan skips)
+// by when they were opened, oldest or newest (rules.ScanNewest) first, to
+// maxScanPages.
+func (s *Scanner) listOpen(ctx context.Context, order string) ([]*githubv39.Issue, error) {
+	direction := "asc"
+	if order == rules.ScanNewest {
+		direction = "desc"
+	}
 	opts := &githubv39.IssueListByRepoOptions{
 		State:       "open",
 		Sort:        "created",
-		Direction:   "asc",
+		Direction:   direction,
 		ListOptions: githubv39.ListOptions{PerPage: 100},
 	}
-	handed := 0
+	var out []*githubv39.Issue
 	for page := 0; page < maxScanPages; page++ {
 		issues, resp, err := s.gh.ListIssues(ctx, opts)
 		if err != nil {
-			return fmt.Errorf("listing open issues, oldest first: %w", err)
+			return nil, fmt.Errorf("listing open issues, %s first: %w", order, err)
 		}
-		for _, issue := range issues {
-			if s.scanIssue(ctx, r, issue) {
-				handed++
-				if handed == room {
-					klog.Infof("Scan rule %s handed on %d issues; its pace is full (%s)", r.Name, handed, why)
-					return nil
-				}
-			}
-		}
+		out = append(out, issues...)
 		if resp == nil || resp.NextPage == 0 {
 			break
 		}
 		opts.Page = resp.NextPage
 	}
-	klog.Infof("Scan rule %s handed on %d issues of the %d its pace allowed: no more hold", r.Name, handed, room)
-	return nil
+	return out, nil
+}
+
+// scanPriorityRank is where an issue goes in a scan, lowest
+// first: its priority/<level> label ranked as the task queue ranks it
+// (concurrency.PriorityRankValue: critical first), except that an issue
+// without one goes after an explicit priority/medium and before
+// priority/low - a level someone set comes ahead of none.
+func scanPriorityRank(labels []*githubv39.Label) int {
+	for _, l := range labels {
+		if strings.HasPrefix(l.GetName(), "priority/") {
+			return 2 * concurrency.PriorityRankValue(conventions.Priority(labels))
+		}
+	}
+	return 2*concurrency.PriorityRankValue(api.PriorityMedium) + 1
 }
 
 // scanIssue decides r alone for an issue its scan listed and, when r
