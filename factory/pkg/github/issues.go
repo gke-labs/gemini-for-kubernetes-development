@@ -219,6 +219,87 @@ func (c *Client) ListSubIssues(ctx context.Context, number int) ([]int, error) {
 	}
 }
 
+// subIssueRefsQuery lists an issue's sub-issues with only what an
+// IssueRef needs. Unlike the REST sub-issue listing and the timeline, it
+// asks for no embedded repository (whose pushed_at and open issue count
+// change with every push and every issue in the repository), so an
+// unchanged set of sub-issues reads the same each time.
+const subIssueRefsQuery = `query($owner: String!, $repo: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $repo) {
+    issue(number: $number) {
+      subIssues(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          number title body state stateReason
+          labels(first: 100) { nodes { name } }
+        }
+      }
+    }
+  }
+}`
+
+// ListSubIssueRefs returns an issue's sub-issues as IssueRefs (number,
+// title, body, open, state reason and labels; sub-issues are issues, never
+// pull requests), in one paginated GraphQL query: on GraphQL's budget, not
+// the REST rate limit.
+func (c *Client) ListSubIssueRefs(ctx context.Context, number int) ([]IssueRef, error) {
+	if !c.Ready() {
+		return nil, errNoClient
+	}
+	var out []IssueRef
+	vars := map[string]interface{}{"owner": c.owner, "repo": c.repo, "number": number}
+	for {
+		var data struct {
+			Repository struct {
+				Issue *struct {
+					SubIssues struct {
+						PageInfo struct {
+							HasNextPage bool   `json:"hasNextPage"`
+							EndCursor   string `json:"endCursor"`
+						} `json:"pageInfo"`
+						Nodes []struct {
+							Number      int    `json:"number"`
+							Title       string `json:"title"`
+							Body        string `json:"body"`
+							State       string `json:"state"`
+							StateReason string `json:"stateReason"`
+							Labels      gqlList[struct {
+								Name string `json:"name"`
+							}] `json:"labels"`
+						} `json:"nodes"`
+					} `json:"subIssues"`
+				} `json:"issue"`
+			} `json:"repository"`
+		}
+		if err := c.graphQL(ctx, subIssueRefsQuery, vars, &data); err != nil {
+			return nil, fmt.Errorf("listing the sub-issues of #%d: %w", number, err)
+		}
+		if data.Repository.Issue == nil {
+			return nil, fmt.Errorf("listing the sub-issues of #%d: no such issue", number)
+		}
+		page := data.Repository.Issue.SubIssues
+		for _, n := range page.Nodes {
+			ref := IssueRef{
+				Number: n.Number,
+				Title:  n.Title,
+				Body:   n.Body,
+				Open:   n.State == "OPEN",
+				// GraphQL's COMPLETED, NOT_PLANNED... as REST's completed,
+				// not_planned...
+				StateReason: strings.ToLower(n.StateReason),
+			}
+			for _, l := range n.Labels.Nodes {
+				ref.Labels = append(ref.Labels, l.Name)
+			}
+			out = append(out, ref)
+		}
+		if !page.PageInfo.HasNextPage {
+			return out, nil
+		}
+		vars["after"] = page.PageInfo.EndCursor
+	}
+}
+
 // AddSubIssue makes child a sub-issue of parent. GitHub takes the child's
 // id, not its number, so the child is fetched first.
 func (c *Client) AddSubIssue(ctx context.Context, parent, child int) error {

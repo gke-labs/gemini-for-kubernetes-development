@@ -79,3 +79,41 @@ func TestOpenIssuesLabelled(t *testing.T) {
 		t.Errorf("got %+v", got)
 	}
 }
+
+// ListSubIssueRefs follows the pages and returns each sub-issue as an
+// IssueRef: open from OPEN, the state reason in REST's lower case.
+func TestListSubIssueRefs(t *testing.T) {
+	pages := 0
+	c := newGraphQLTestClient(t, func(w http.ResponseWriter, req graphQLRequest) {
+		pages++
+		if req.Variables["number"] != float64(100) {
+			t.Errorf("number variable = %v", req.Variables["number"])
+		}
+		if strings.Contains(req.Query, "repository {") || strings.Contains(req.Query, "pushedAt") {
+			t.Errorf("the query asks for the embedded repository: %s", req.Query)
+		}
+		if pages == 1 {
+			_, _ = w.Write([]byte(`{"data":{"repository":{"issue":{"subIssues":{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[
+				{"number":101,"title":"a","body":"Part of #100.","state":"OPEN","stateReason":null,"labels":{"nodes":[{"name":"overseer"}]}}]}}}}}`))
+			return
+		}
+		if req.Variables["after"] != "c1" {
+			t.Errorf("second page after %v, want c1", req.Variables["after"])
+		}
+		_, _ = w.Write([]byte(`{"data":{"repository":{"issue":{"subIssues":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[
+			{"number":102,"title":"b","body":"Part of #100.","state":"CLOSED","stateReason":"NOT_PLANNED","labels":{"nodes":[]}}]}}}}}`))
+	})
+	got, err := c.ListSubIssueRefs(context.Background(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || pages != 2 {
+		t.Fatalf("got %d refs over %d pages, want 2 over 2: %+v", len(got), pages, got)
+	}
+	if a := got[0]; a.Number != 101 || !a.Open || a.StateReason != "" || !slices.Equal(a.Labels, []string{"overseer"}) || a.IsPR {
+		t.Errorf("first = %+v", a)
+	}
+	if b := got[1]; b.Number != 102 || b.Open || b.StateReason != "not_planned" || len(b.Labels) != 0 {
+		t.Errorf("second = %+v", b)
+	}
+}

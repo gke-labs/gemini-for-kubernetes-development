@@ -27,6 +27,10 @@ type GitHub interface {
 	EditComment(ctx context.Context, commentID int64, body string) error
 	CloseIssue(ctx context.Context, number int) error
 	ListSubIssues(ctx context.Context, number int) ([]int, error)
+	// ListSubIssueRefs lists an issue's sub-issues with their state, labels
+	// and body (GraphQL: unlike the timeline, it embeds nothing that changes
+	// with the rest of the repository).
+	ListSubIssueRefs(ctx context.Context, number int) ([]github.IssueRef, error)
 	AddSubIssue(ctx context.Context, parent, child int) error
 	// ReadFile returns a file on the default branch and the commit it was
 	// read at; github.ErrUnreadableFile when the file is missing or unusable.
@@ -155,6 +159,7 @@ func Sync(ctx context.Context, gh GitHub, opts SyncOptions) (SyncResult, error) 
 		StopLabel:    stopLabel,
 	}
 	plan := Decide(in)
+	plan.State.recordOutcomes(state, children)
 	logf("%d items, %d children, group %d, window %d, stopped %v", len(spec.Items), len(children), plan.State.Group, plan.State.Window, in.Stopped)
 	if opts.DryRun && in.Stopped {
 		resumed := in
@@ -247,14 +252,21 @@ func progressState(progress *githubv39.IssueComment) (*State, bool) {
 	return ParseState(progress.GetBody())
 }
 
-// readChildren finds the parent's children: the issues whose marker names it
-// that mention it on its timeline, and the ones the state remembers, which a
-// timeline may not show yet. The PRs of every child started or closed are
-// read from its own timeline.
+// readChildren finds the parent's children: its sub-issues whose marker
+// names it (every child is linked as one, linkSubIssues), and the ones the
+// state remembers, which may not be linked yet. The parent's timeline is
+// the fallback: when the sub-issues cannot be listed, or none is a child
+// and the state remembers none (a fan-out from before children were
+// linked). The PRs of every child started or closed are read from its own
+// timeline, but for a closed child whose outcome the state has
+// (State.Outcomes): a timeline costs a full read every time.
 func readChildren(ctx context.Context, gh GitHub, parent int, trigger string, st *State) ([]Child, error) {
-	refs, err := gh.ListCrossReferences(ctx, parent)
-	if err != nil {
-		return nil, err
+	refs, err := gh.ListSubIssueRefs(ctx, parent)
+	remembers := st != nil && (len(st.Children) > 0 || st.Final != 0)
+	if err != nil || (!remembers && !slices.ContainsFunc(refs, func(r github.IssueRef) bool { p, _, _, ok := ParseMarker(r.Body); return ok && p == parent })) {
+		if refs, err = gh.ListCrossReferences(ctx, parent); err != nil {
+			return nil, err
+		}
 	}
 	found := map[int]bool{}
 	var children []Child
@@ -302,6 +314,12 @@ func readChildren(ctx context.Context, gh GitHub, parent int, trigger string, st
 	for i := range children {
 		c := &children[i]
 		if c.Open && !c.Labelled && (st == nil || !slices.Contains(st.Started, c.Number)) {
+			continue
+		}
+		if o, ok := st.outcome(c); ok {
+			if o.PR != 0 {
+				c.PRs = []PR{{Number: o.PR, Merged: o.Merged}}
+			}
 			continue
 		}
 		refs, err := gh.ListCrossReferences(ctx, c.Number)

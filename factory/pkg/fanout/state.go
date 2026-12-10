@@ -33,6 +33,22 @@ type State struct {
 	// Started are the children the fan-out labelled. One is never labelled
 	// again, so a person who unlabels a child has the last word.
 	Started []int `json:"started,omitempty"`
+	// Outcomes are closed children's PR outcomes, by child number: what a
+	// pass would read from the child's timeline, kept so that it is not read
+	// again. A timeline is the costly read - every cross-reference on it
+	// embeds the repository, whose push time and open issue count change
+	// with every push and issue, so GitHub never answers it 304 - and a
+	// closed child's outcome no longer changes. A child is recorded once
+	// none of its PRs is open and it has a merged PR or was closed a pass
+	// ago (recordOutcomes); a reopened child's outcome goes.
+	Outcomes map[int]Outcome `json:"outcomes,omitempty"`
+}
+
+// Outcome is a closed child's PR outcome: the PR its progress row shows
+// (mainPR), and whether it merged; PR 0 for a child with none.
+type Outcome struct {
+	PR     int  `json:"pr,omitempty"`
+	Merged bool `json:"merged,omitempty"`
 }
 
 // ParseState reads the state block from a progress comment.
@@ -94,5 +110,58 @@ func (st *State) clone() State {
 	for k, v := range st.Children {
 		c.Children[k] = v
 	}
+	if st.Outcomes != nil {
+		c.Outcomes = make(map[int]Outcome, len(st.Outcomes))
+		for k, v := range st.Outcomes {
+			c.Outcomes[k] = v
+		}
+	}
 	return c
+}
+
+// recordOutcomes sets st's outcomes from this pass's children: a closed
+// child keeps the outcome prev has for it, or gets one once none of its PRs
+// is open and it has a merged PR or prev already counted it closed - a
+// child closed without a merged PR is read once more, in case its PR was
+// not on its timeline yet. Open children, and children this pass did not
+// list, have none.
+func (st *State) recordOutcomes(prev *State, children []Child) {
+	out := map[int]Outcome{}
+	for _, c := range children {
+		if c.Open {
+			continue
+		}
+		if prev != nil {
+			if o, ok := prev.Outcomes[c.Number]; ok {
+				out[c.Number] = o
+				continue
+			}
+		}
+		if slices.ContainsFunc(c.PRs, func(pr PR) bool { return pr.Open }) {
+			continue
+		}
+		merged := slices.ContainsFunc(c.PRs, func(pr PR) bool { return pr.Merged })
+		if !merged && (prev == nil || !prev.counted(c.Number)) {
+			continue
+		}
+		var o Outcome
+		if pr := mainPR(c); pr != nil {
+			o = Outcome{PR: pr.Number, Merged: pr.Merged}
+		}
+		out[c.Number] = o
+	}
+	st.Outcomes = nil
+	if len(out) > 0 {
+		st.Outcomes = out
+	}
+}
+
+// outcome is the outcome st has for c, a closed child; none for an open
+// one, or with no state.
+func (st *State) outcome(c *Child) (Outcome, bool) {
+	if st == nil || c.Open {
+		return Outcome{}, false
+	}
+	o, ok := st.Outcomes[c.Number]
+	return o, ok
 }
