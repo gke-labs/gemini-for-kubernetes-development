@@ -23,6 +23,10 @@ type fakeGitHub struct {
 	closed       []int
 	subIssues    map[int][]int
 	files        map[string]string
+	// noSubIssueRefs fails ListSubIssueRefs, as GraphQL being unavailable.
+	noSubIssueRefs bool
+	// timelineReads counts the timeline reads, by issue.
+	timelineReads map[int]int
 }
 
 func newFake(body string, labels ...string) *fakeGitHub {
@@ -51,6 +55,10 @@ func (f *fakeGitHub) ListIssueComments(_ context.Context, n int) ([]*githubv39.I
 }
 
 func (f *fakeGitHub) ListCrossReferences(_ context.Context, n int) ([]github.IssueRef, error) {
+	if f.timelineReads == nil {
+		f.timelineReads = map[int]int{}
+	}
+	f.timelineReads[n]++
 	if f.hideTimeline {
 		return nil, nil
 	}
@@ -119,6 +127,17 @@ func (f *fakeGitHub) ReadFile(_ context.Context, path string) ([]byte, string, e
 
 func (f *fakeGitHub) ListSubIssues(_ context.Context, n int) ([]int, error) {
 	return f.subIssues[n], nil
+}
+
+func (f *fakeGitHub) ListSubIssueRefs(_ context.Context, n int) ([]github.IssueRef, error) {
+	if f.noSubIssueRefs {
+		return nil, fmt.Errorf("GraphQL is unavailable")
+	}
+	var out []github.IssueRef
+	for _, c := range f.subIssues[n] {
+		out = append(out, *f.issues[c])
+	}
+	return out, nil
 }
 
 func (f *fakeGitHub) AddSubIssue(_ context.Context, parent, child int) error {
@@ -316,5 +335,111 @@ func TestSyncItemsFile(t *testing.T) {
 	res, err := Sync(ctx, gh, opts)
 	if err != nil || res.SpecError == nil || !strings.Contains(gh.comments[parent][0].GetBody(), "items.from") {
 		t.Errorf("a missing file: err %v, SpecError %v", err, res.SpecError)
+	}
+}
+
+// A closed child's timeline is read until its outcome is in the state, then
+// never again; its progress row still shows its PR. A reopened child is read
+// again. The parent's own timeline is not read once its children are
+// sub-issues the state remembers.
+func TestSyncReadsAClosedChildOnce(t *testing.T) {
+	ctx := context.Background()
+	body := "## Fan-out\ncreate: lazy\n\n## Task\nDo {{.item.name}}.\n\n## Items\n- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d\n"
+	gh := newFake(body, "overseer/fanout")
+	opts := SyncOptions{Issue: parent, TriggerLabel: "overseer", BotLogin: "bot"}
+	sync := func() {
+		t.Helper()
+		if _, err := Sync(ctx, gh, opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := func() State {
+		t.Helper()
+		st, ok := ParseState(gh.comments[parent][0].GetBody())
+		if !ok {
+			t.Fatal("no state")
+		}
+		return *st
+	}
+	sync() // creates and labels 101 and 102, links them as sub-issues
+	parentReads := gh.timelineReads[parent]
+
+	gh.closeChild(101) // with a merged PR, #103
+	sync()
+	if got := gh.timelineReads[101]; got != 1 {
+		t.Fatalf("101's timeline read %d times by the pass that saw it closed, want 1", got)
+	}
+	if o, ok := state().Outcomes[101]; !ok || o.PR != 103 || !o.Merged {
+		t.Fatalf("101's outcome = %+v, %v; want PR 103 merged", o, ok)
+	}
+	sync()
+	sync()
+	if got := gh.timelineReads[101]; got != 1 {
+		t.Errorf("101's timeline read %d times, want no more once its outcome is kept", got)
+	}
+	if !strings.Contains(gh.comments[parent][0].GetBody(), "#103 merged") {
+		t.Errorf("progress lost 101's PR:\n%s", gh.comments[parent][0].GetBody())
+	}
+	if got := gh.timelineReads[parent]; got != parentReads {
+		t.Errorf("the parent's timeline was read %d more times, with its children sub-issues", got-parentReads)
+	}
+
+	gh.issues[101].Open = true // reopened
+	sync()
+	if got := gh.timelineReads[101]; got != 2 {
+		t.Errorf("reopened 101's timeline read %d times, want 2", got)
+	}
+	if _, ok := state().Outcomes[101]; ok {
+		t.Errorf("reopened 101 kept its outcome")
+	}
+}
+
+// A child closed without a merged PR is read on one more pass - its PR may
+// not have been on its timeline yet - and then kept.
+func TestSyncKeepsAnUnmergedOutcomeAPassLater(t *testing.T) {
+	ctx := context.Background()
+	body := "## Fan-out\ncreate: lazy\n\n## Task\nDo {{.item.name}}.\n\n## Items\n- [ ] a\n- [ ] b\n"
+	gh := newFake(body, "overseer/fanout")
+	opts := SyncOptions{Issue: parent, TriggerLabel: "overseer", BotLogin: "bot"}
+	sync := func() {
+		t.Helper()
+		if _, err := Sync(ctx, gh, opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sync()
+	gh.issues[101].Open = false // closed by a person, no PR
+	sync()
+	sync()
+	before := gh.timelineReads[101]
+	sync()
+	sync()
+	if got := gh.timelineReads[101]; got != before {
+		t.Errorf("101 still read after its outcome was kept: %d -> %d", before, got)
+	}
+	st, _ := ParseState(gh.comments[parent][0].GetBody())
+	if o, ok := st.Outcomes[101]; !ok || o.PR != 0 {
+		t.Errorf("101's outcome = %+v, %v; want kept, with no PR", o, ok)
+	}
+}
+
+// Without GraphQL the children are found on the parent's timeline, as
+// before.
+func TestSyncFallsBackToTheTimeline(t *testing.T) {
+	ctx := context.Background()
+	body := "## Fan-out\ncreate: lazy\n\n## Task\nDo {{.item.name}}.\n\n## Items\n- [ ] a\n- [ ] b\n- [ ] c\n"
+	gh := newFake(body, "overseer/fanout")
+	gh.noSubIssueRefs = true
+	opts := SyncOptions{Issue: parent, TriggerLabel: "overseer", BotLogin: "bot"}
+	for i := 0; i < 3; i++ {
+		if _, err := Sync(ctx, gh, opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if gh.next != 103 {
+		t.Fatalf("made %d children, want the window's 2 and no duplicates", gh.next-parent-1)
+	}
+	if gh.timelineReads[parent] < 3 {
+		t.Errorf("the parent's timeline was read %d times, want every pass", gh.timelineReads[parent])
 	}
 }
