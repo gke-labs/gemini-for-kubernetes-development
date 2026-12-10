@@ -65,3 +65,29 @@ func TestCloseIdle(t *testing.T) {
 		t.Errorf("left: idle %v watched %v recent %v", idleLeft, watchedLeft, recentLeft)
 	}
 }
+
+// An id a create has reserved while its engine starts (a nil entry) is
+// neither closed nor dropped by the reaper, and does not crash it - which
+// took the whole sandbox daemon down, and the task running in it. Close
+// skips it too.
+func TestCloseIdleSkipsAReservedSession(t *testing.T) {
+	registerFakeEngine(t)
+	srv, ts := newTestServer(t)
+	resp := createSession(t, ts, "idle", "k")
+	resp.Body.Close()
+	srv.mu.Lock()
+	srv.sessions["starting"] = nil // reserved by a create, still starting
+	srv.mu.Unlock()
+
+	closed := srv.CloseIdle(time.Hour, time.Now().Add(3*time.Hour))
+	if !slices.Equal(closed, []string{"idle"}) {
+		t.Errorf("closed %v, want [idle]", closed)
+	}
+	srv.mu.Lock()
+	_, kept := srv.sessions["starting"]
+	srv.mu.Unlock()
+	if !kept {
+		t.Error("the reaper dropped a reserved id")
+	}
+	srv.Close() // must not call into the nil entry
+}

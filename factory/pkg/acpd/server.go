@@ -100,6 +100,9 @@ func (s *Server) Close() {
 	s.mu.Lock()
 	sessions := make([]*Session, 0, len(s.sessions))
 	for _, sess := range s.sessions {
+		if sess == nil {
+			continue // reserved, still starting: its create sees the map reset and fails
+		}
 		sessions = append(sessions, sess)
 	}
 	s.sessions = make(map[string]*Session)
@@ -656,7 +659,10 @@ func (s *Server) CloseIdle(idle time.Duration, now time.Time) []string {
 	s.mu.Lock()
 	var stale []*Session
 	for id, sess := range s.sessions {
-		if sess.Busy() || s.held(sess) || sess.Watchers() > 0 || now.Sub(sess.LastActivity()) < idle {
+		// A nil entry is an id reserved by a create still starting its
+		// engine (handleCreateSession): not idle, and not the reaper's to
+		// drop - calling into it took the whole daemon down.
+		if sess == nil || sess.Busy() || s.held(sess) || sess.Watchers() > 0 || now.Sub(sess.LastActivity()) < idle {
 			continue
 		}
 		stale = append(stale, sess)
