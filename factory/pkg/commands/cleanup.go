@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/common"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/k8s"
 	"github.com/spf13/cobra"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/klog/v2"
 )
 
@@ -171,6 +173,7 @@ func cleanOldFiles(ctx context.Context, dir string, maxAge time.Duration) {
 type CleanupFlags struct {
 	OlderThan time.Duration
 	Overseer  bool
+	DryRun    bool
 }
 
 func NewCleanupCommand(ctx context.Context) *cobra.Command {
@@ -179,6 +182,9 @@ func NewCleanupCommand(ctx context.Context) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "cleanup",
 		Short: "Delete sandboxes older than a specified duration",
+		Example: `  # List the sandboxes older than 3 days, then delete them
+  factory cleanup --older-than 72h --dry-run
+  factory cleanup --older-than 72h`,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			kubeClient, err := clients.NewKubernetesClient()
 			if err != nil {
@@ -191,38 +197,57 @@ func NewCleanupCommand(ctx context.Context) *cobra.Command {
 				return fmt.Errorf("listing sandboxes: %w", err)
 			}
 
-			now := time.Now()
-			deletedCount := 0
-
-			for _, item := range list.Items {
-				name := item.GetName()
-				if !flags.Overseer {
-					if strings.HasPrefix(name, "overseer-") {
-						continue
-					}
-					labels := item.GetLabels()
-					if labels != nil && labels["overseer.gemini.google.com/overseer"] != "" {
-						continue
-					}
-				}
-				creationTime := item.GetCreationTimestamp().Time
-				if now.Sub(creationTime) > flags.OlderThan {
-					fmt.Printf("Deleting sandbox '%s' (age: %s)...\n", name, now.Sub(creationTime).Round(time.Second))
-					if err := manager.DeleteSandbox(ctx, rootFlags.Namespace, name); err != nil {
-						klog.Errorf("Failed to delete sandbox '%s': %v", name, err)
-					} else {
-						deletedCount++
-					}
-				}
-			}
-
-			fmt.Printf("Successfully deleted %d sandboxes.\n", deletedCount)
+			cleanupSandboxes(os.Stdout, list.Items, time.Now(), flags, func(name string) error {
+				return manager.DeleteSandbox(ctx, rootFlags.Namespace, name)
+			})
 			return nil
 		},
 	}
 
 	cmd.Flags().DurationVar(&flags.OlderThan, "older-than", 24*time.Hour, "Delete sandboxes older than this duration")
 	cmd.Flags().BoolVar(&flags.Overseer, "overseer", false, "Include overseer sandboxes in cleanup")
+	cmd.Flags().BoolVar(&flags.DryRun, "dry-run", false, "List the sandboxes that would be deleted, and delete nothing")
 
 	return cmd
+}
+
+// cleanupSandboxes deletes, with deleteSandbox, the sandboxes in items older
+// than flags.OlderThan - an overseer's own only with flags.Overseer - and
+// says so on out. With flags.DryRun it deletes nothing, and says which it
+// would.
+func cleanupSandboxes(out io.Writer, items []unstructured.Unstructured, now time.Time, flags CleanupFlags, deleteSandbox func(name string) error) {
+	count := 0
+	for _, item := range items {
+		name := item.GetName()
+		if !flags.Overseer && isOverseerSandbox(item) {
+			continue
+		}
+		age := now.Sub(item.GetCreationTimestamp().Time)
+		if age <= flags.OlderThan {
+			continue
+		}
+		if flags.DryRun {
+			fmt.Fprintf(out, "Would delete sandbox '%s' (age: %s)\n", name, age.Round(time.Second))
+			count++
+			continue
+		}
+		fmt.Fprintf(out, "Deleting sandbox '%s' (age: %s)...\n", name, age.Round(time.Second))
+		if err := deleteSandbox(name); err != nil {
+			klog.Errorf("Failed to delete sandbox '%s': %v", name, err)
+			continue
+		}
+		count++
+	}
+
+	if flags.DryRun {
+		fmt.Fprintf(out, "Would delete %d sandboxes (dry run).\n", count)
+		return
+	}
+	fmt.Fprintf(out, "Successfully deleted %d sandboxes.\n", count)
+}
+
+// isOverseerSandbox reports whether item is an overseer's own sandbox, which
+// cleanup leaves alone unless asked with --overseer.
+func isOverseerSandbox(item unstructured.Unstructured) bool {
+	return strings.HasPrefix(item.GetName(), "overseer-") || item.GetLabels()["overseer.gemini.google.com/overseer"] != ""
 }
