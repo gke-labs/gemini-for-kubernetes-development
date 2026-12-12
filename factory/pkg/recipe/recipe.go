@@ -140,6 +140,14 @@ type Recipe struct {
 	// make the fix sandbox, or its disk cold. Like TaskOutput it is
 	// factory's.
 	OwnSandboxDecl bool `yaml:"own-sandbox,omitempty"`
+	// Ephemeral deletes the recipe's sandbox once a watch's task of it
+	// completes, its apply included: a one-shot recipe (a triage, a merge)
+	// whose result is on GitHub leaves nothing its sandbox must keep, and
+	// would otherwise hold its disk until its item closes or the sandbox's
+	// eviction age. A task that fails keeps it, for its logs. Only a recipe
+	// of its own sandbox (OwnSandbox): another's is shared. Like TaskOutput
+	// it is factory's.
+	Ephemeral bool `yaml:"ephemeral,omitempty"`
 
 	// Source is where the recipe was loaded from, set by whoever loads it
 	// and never part of the file: SourceBuiltin, a local file's path, or
@@ -600,6 +608,9 @@ func (r *Recipe) validate(sandbox bool) error {
 			return err
 		}
 	}
+	if r.Ephemeral && !r.OwnSandbox() {
+		return fmt.Errorf("recipe %s: ephemeral deletes its sandbox when its task completes, so it runs in a sandbox of its own (own-sandbox: true): the item's fix sandbox is shared", r.Name)
+	}
 	if len(r.Start.Steps) == 0 {
 		return fmt.Errorf("recipe %s has no start steps", r.Name)
 	}
@@ -928,7 +939,7 @@ func ForSandbox(data []byte) ([]byte, error) {
 	}
 	m := doc.Content[0]
 	changed := false
-	for _, k := range []string{"label", "on", "task-output", "task-type", "session", "applicable-when", "sandbox", "warm", "own-sandbox", "timeout", "as"} {
+	for _, k := range []string{"label", "on", "task-output", "task-type", "session", "applicable-when", "sandbox", "warm", "own-sandbox", "ephemeral", "timeout", "as"} {
 		if dropKey(m, k) {
 			changed = true
 		}

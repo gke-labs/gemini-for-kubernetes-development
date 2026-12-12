@@ -324,6 +324,9 @@ type RecipeFacts struct {
 	As         string
 	CommentKey string
 	OwnSandbox bool
+	// Ephemeral is a recipe whose sandbox is deleted once its task
+	// completes (recipe.Recipe.Ephemeral).
+	Ephemeral bool
 }
 
 // loadRepoRecipes reads the repository's recipes (RepoRecipes); none,

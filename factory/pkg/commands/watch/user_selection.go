@@ -263,7 +263,7 @@ func (w *Watcher) recipeFacts(name string) RecipeFacts {
 
 // FactsOf is what the watch reads of rec.
 func FactsOf(rec *recipe.Recipe) RecipeFacts {
-	f := RecipeFacts{As: rec.As, OwnSandbox: rec.OwnSandbox()}
+	f := RecipeFacts{As: rec.As, OwnSandbox: rec.OwnSandbox(), Ephemeral: rec.Ephemeral}
 	if to := rec.TaskOutput; to != nil && to.Comment != nil {
 		f.CommentKey = to.Comment.Key
 	}

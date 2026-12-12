@@ -6,6 +6,7 @@ name: triage
 on: [issue]
 as: coder
 own-sandbox: true   # its result is its comment: leave the fix sandbox to the recipes that build
+ephemeral: true     # one-shot: its result is on GitHub, so its sandbox goes when the task completes
 
 inputs:
   instructions:

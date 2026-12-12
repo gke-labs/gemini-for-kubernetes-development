@@ -60,6 +60,7 @@ func (w *Watcher) newDispatcher(runner dispatcher.TaskRunner) *dispatcher.Dispat
 		Sandboxes:    w.sandboxes,
 		Coordinator:  &watcherTaskCoordinator{w: w},
 		Runner:       runner,
+		Ephemeral:    func(recipe string) bool { return recipe != "" && w.recipeFacts(recipe).Ephemeral },
 	})
 }
 

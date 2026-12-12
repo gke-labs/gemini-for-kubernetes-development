@@ -255,3 +255,21 @@ func TestResolveNameOwnSandboxRecipes(t *testing.T) {
 		t.Errorf("a repository's issue recipe resolved to %q, want the fix sandbox", got)
 	}
 }
+
+// Retire deletes the sandbox (its usage harvested first, where usage
+// reporting is on), and a sandbox already gone is no error.
+func TestServiceRetire(t *testing.T) {
+	ctx := context.Background()
+	svc := NewService(ServiceConfig{Namespace: testNamespace, Owner: "test-owner", Repo: "test-repo"}, ServiceDeps{
+		Kube: newFakeKubeClient(t, newSandbox("triage-test-repo-7", nil)),
+	})
+	if err := svc.Retire(ctx, "triage-test-repo-7"); err != nil {
+		t.Fatalf("Retire: %v", err)
+	}
+	if ok, _ := svc.Exists(ctx, "triage-test-repo-7"); ok {
+		t.Error("the retired sandbox still exists")
+	}
+	if err := svc.Retire(ctx, "triage-test-repo-7"); err != nil {
+		t.Errorf("retiring a sandbox already gone: %v", err)
+	}
+}

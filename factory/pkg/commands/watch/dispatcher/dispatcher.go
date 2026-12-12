@@ -56,6 +56,9 @@ type SandboxService interface {
 	Delete(ctx context.Context, sandboxName string) error
 	// Suspend scales a sandbox down to zero replicas.
 	Suspend(ctx context.Context, sandboxName string) error
+	// Retire harvests a sandbox's usage data and deletes it: an ephemeral
+	// recipe's, once its task completed.
+	Retire(ctx context.Context, sandboxName string) error
 }
 
 // TaskCoordinator abstracts the GitHub-side interactions that surround the
@@ -105,6 +108,10 @@ type Deps struct {
 	Sandboxes    SandboxService
 	Coordinator  TaskCoordinator
 	Runner       TaskRunner
+	// Ephemeral reports whether the recipe of that name deletes its
+	// sandbox once its task completes (recipe.Recipe.Ephemeral). Unset,
+	// none does.
+	Ephemeral func(recipe string) bool
 }
 
 // Dispatcher claims eligible tasks from the queue and executes them via a TaskRunner.
@@ -123,6 +130,7 @@ type Dispatcher struct {
 	sandboxes    SandboxService
 	coordinator  TaskCoordinator
 	runner       TaskRunner
+	ephemeral    func(recipe string) bool
 
 	// wg tracks in-flight task workers spawned by the dispatcher.
 	wg sync.WaitGroup
@@ -196,6 +204,7 @@ func New(cfg Config, deps Deps) *Dispatcher {
 		sandboxes:    deps.Sandboxes,
 		coordinator:  deps.Coordinator,
 		runner:       deps.Runner,
+		ephemeral:    deps.Ephemeral,
 	}
 }
 
@@ -545,8 +554,25 @@ func (d *Dispatcher) executeTask(ctx context.Context, taskFilename string, task 
 	_ = d.queue.CompleteTask(taskFilename, task)
 	d.coordinator.NotifyTaskFinished(ctx, task, nil)
 
-	if task.Type == api.TypeAgentChore && sandboxName != "" {
+	switch {
+	case task.Type == api.TypeAgentChore && sandboxName != "":
 		d.suspendChoreSandbox(ctx, taskFilename, sandboxName)
+	case sandboxName != "" && d.ephemeral != nil && d.ephemeral(task.Recipe):
+		d.retireEphemeralSandbox(ctx, taskFilename, task, sandboxName)
+	}
+}
+
+// retireEphemeralSandbox deletes the sandbox of an ephemeral recipe's task
+// that completed (recipe.Recipe.Ephemeral), its usage harvested first: its
+// result is on GitHub, and its disk would otherwise be held until its item
+// closes. Still under the task's lease, so nothing else starts in it.
+func (d *Dispatcher) retireEphemeralSandbox(ctx context.Context, taskFilename string, task *api.QueueTask, sandboxName string) {
+	if d.sandboxes == nil || d.cfg.DryRun {
+		return
+	}
+	klog.Infof("Deleting sandbox '%s' after task %s: recipe %s is ephemeral", sandboxName, taskFilename, task.Recipe)
+	if err := d.sandboxes.Retire(ctx, sandboxName); err != nil {
+		klog.Warningf("Failed to delete sandbox '%s' after task %s: %v", sandboxName, taskFilename, err)
 	}
 }
 
