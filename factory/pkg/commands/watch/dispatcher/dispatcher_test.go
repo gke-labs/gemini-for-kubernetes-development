@@ -31,6 +31,7 @@ type fakeSandboxService struct {
 	countErr     error
 	deleted      []string
 	suspended    []string
+	retired      []string
 	// requiresHuman is why a sandbox needs a person, by name.
 	requiresHuman map[string]string
 }
@@ -88,6 +89,19 @@ func (f *fakeSandboxService) Suspend(_ context.Context, sandboxName string) erro
 	defer f.mu.Unlock()
 	f.suspended = append(f.suspended, sandboxName)
 	return nil
+}
+
+func (f *fakeSandboxService) Retire(_ context.Context, sandboxName string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.retired = append(f.retired, sandboxName)
+	return nil
+}
+
+func (f *fakeSandboxService) retiredSandboxes() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.retired...)
 }
 
 func (f *fakeSandboxService) suspendedSandboxes() []string {
@@ -903,6 +917,47 @@ func TestDispatchOnce_SuspendsSandboxForAgentChoreOnFailure(t *testing.T) {
 	suspended := sandboxes.suspendedSandboxes()
 	if len(suspended) != 1 || suspended[0] != "wf-issue-42" {
 		t.Errorf("expected sandbox 'wf-issue-42' to be suspended after failure, got %v", suspended)
+	}
+}
+
+// An ephemeral recipe's sandbox (a triage's) is deleted once its task
+// completes; one whose task failed is kept, for its logs, as is any other
+// recipe's.
+func TestDispatchOnce_RetiresEphemeralRecipeSandboxOnCompletion(t *testing.T) {
+	for name, tc := range map[string]struct {
+		recipe  string
+		fail    bool
+		retired bool
+	}{
+		"ephemeral, completed": {recipe: "triage", retired: true},
+		"ephemeral, failed":    {recipe: "triage", fail: true},
+		"not ephemeral":        {recipe: "fix"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, queue, sandboxes, _, runner := testDispatcher(t, t.TempDir(), nil)
+			d.ephemeral = func(recipe string) bool { return recipe == "triage" }
+			sandboxes.resolve = func(task *api.QueueTask) string { return fmt.Sprintf("%s-test-repo-%d", task.Recipe, task.Number) }
+			if tc.fail {
+				runner.run = func(context.Context, string, *api.QueueTask, string) error { return errors.New("triage failed") }
+			}
+			fn := fmt.Sprintf("task-issue-7-rule-%s.yaml", tc.recipe)
+			if err := queue.Enqueue(fn, &api.QueueTask{Type: api.TypeIssueRule, Number: 7, Recipe: tc.recipe, URL: "https://github.com/test-owner/test-repo/issues/7", EnqueuedAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+
+			d.DispatchOnce(context.Background())
+			d.Wait()
+			waitForCounts(t, queue, 0, 0, 1)
+
+			got := sandboxes.retiredSandboxes()
+			want := []string(nil)
+			if tc.retired {
+				want = []string{tc.recipe + "-test-repo-7"}
+			}
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Errorf("retired = %v, want %v", got, want)
+			}
+		})
 	}
 }
 

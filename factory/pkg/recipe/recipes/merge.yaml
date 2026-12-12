@@ -15,6 +15,7 @@ name: merge
 label: Merge
 on: [pr]
 as: merger
+ephemeral: true     # one-shot: deleted when the task completes
 timeout: 15m
 
 inputs:

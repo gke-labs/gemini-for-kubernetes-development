@@ -23,6 +23,7 @@ import (
 	factorysandbox "github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/sandbox"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/spool"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/taskapi"
+	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/usagereport"
 	githubv39 "github.com/google/go-github/v39/github"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -213,6 +214,24 @@ func (s *Service) Delete(ctx context.Context, name string) error {
 		return nil
 	}
 	return k8s.NewManager(s.kube).DeleteSandbox(ctx, s.namespace, name)
+}
+
+// Retire harvests the sandbox's usage data and deletes it: an ephemeral
+// recipe's, once its task completed (dispatcher). Its pod is up, the task
+// having just ended in it, so the harvest does not wake it.
+func (s *Service) Retire(ctx context.Context, name string) error {
+	if s.kube == nil {
+		return nil
+	}
+	sb, err := s.kube.DynamicClient.Resource(k8s.SandboxGVR).Namespace(s.namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	usagereport.HarvestSandbox(ctx, s.namespace, name, common.SandboxUsageMeta(sb, s.owner+"/"+s.repo))
+	return s.Delete(ctx, name)
 }
 
 // Suspend scales a sandbox down to zero replicas.
