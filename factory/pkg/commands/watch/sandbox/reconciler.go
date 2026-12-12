@@ -454,9 +454,19 @@ func (r *Reconciler) cleanupClosedPRSandboxes(ctx context.Context, items []unstr
 
 		item := &items[i]
 		name := item.GetName()
+		// A PR's own sandbox (review-, fix- with the PR label, factory-pr-)
+		// carries the PR's side effects on collection; a sandbox a recipe ran
+		// in for the PR (merge-, assess-*-, file-validate-bug-, or any other,
+		// built in or the repository's) is known by the PR its htmlURL names,
+		// and is only harvested and deleted - a PR may have several, and its
+		// own sandbox, or the first of them, reports it closed once.
 		num, ok := prNumberFromSandbox(item, r.sandboxes.repo)
+		light := false
 		if !ok {
-			continue
+			if num, ok = recipePRFromSandbox(item, r.sandboxes.owner, r.sandboxes.repo); !ok {
+				continue
+			}
+			light = true
 		}
 
 		// Fast-path: skip PRs that the latest scan reported as open.
@@ -465,7 +475,7 @@ func (r *Reconciler) cleanupClosedPRSandboxes(ctx context.Context, items []unstr
 		}
 
 		operation := fmt.Sprintf("collection of closed PR #%d", num)
-		if r.collect(name, operation, func() bool { return r.deleteClosedPRSandbox(ctx, item, name, num) }) {
+		if r.collect(name, operation, func() bool { return r.deleteClosedPRSandbox(ctx, item, name, num, light) }) {
 			collected[name] = true
 		}
 	}
@@ -474,8 +484,11 @@ func (r *Reconciler) cleanupClosedPRSandboxes(ctx context.Context, items []unstr
 // deleteClosedPRSandbox confirms against GitHub that a pull request really is
 // closed and, if so, harvests its usage data and deletes the sandbox. It
 // reports whether the sandbox was deleted, and must be called while holding the
-// sandbox's collection lease.
-func (r *Reconciler) deleteClosedPRSandbox(ctx context.Context, item *unstructured.Unstructured, name string, num int) bool {
+// sandbox's collection lease. light is a sandbox a recipe ran in for the PR
+// (recipePRFromSandbox): it is harvested and deleted, without the PR's side
+// effects (the issues it closed nudged, why it closed asked, its feedback and
+// outcome recorded), which its own sandbox carries.
+func (r *Reconciler) deleteClosedPRSandbox(ctx context.Context, item *unstructured.Unstructured, name string, num int, light bool) bool {
 	gh := r.sandboxes.gh
 	if gh == nil {
 		return false
@@ -487,6 +500,21 @@ func (r *Reconciler) deleteClosedPRSandbox(ctx context.Context, item *unstructur
 	}
 	if pr.GetState() != "closed" {
 		return false
+	}
+	if light {
+		klog.Infof("Pull Request #%d is closed/merged. Deleting sandbox '%s', which a recipe ran in for it...", num, name)
+		if r.cfg.DryRun {
+			fmt.Printf("[DRYRUN] Would delete sandbox '%s' for closed PR #%d\n", name, num)
+			return false
+		}
+		meta := common.SandboxUsageMeta(item, r.repoSlug())
+		meta.PR = num
+		usagereport.HarvestSandbox(ctx, r.sandboxes.namespace, name, meta)
+		if err := r.sandboxes.Delete(ctx, name); err != nil {
+			klog.Errorf("Failed to delete sandbox '%s' for closed PR #%d: %v", name, num, err)
+			return false
+		}
+		return true
 	}
 
 	// Before the delete, and in a dry run too, as for a closed issue.
@@ -554,6 +582,9 @@ func (r *Reconciler) cleanupClosedIssueSandboxes(ctx context.Context, items []un
 
 		item := &items[i]
 		name := item.GetName()
+		if collected[name] {
+			continue // an earlier pass of this sweep deleted it
+		}
 		num, ok := issueNumberFromSandboxName(name)
 		if !ok {
 			continue
@@ -810,6 +841,37 @@ func prNumberFromSandbox(item *unstructured.Unstructured, repo string) (int, boo
 		return 0, false
 	}
 	return num, true
+}
+
+// recipePRFromSandbox is the pull request a recipe's sandbox was made for:
+// the number its htmlURL annotation names, when that is a pull request of
+// owner/repo (https://github.com/<owner>/<repo>/pull/<N>). Every recipe
+// sandbox records its item there (recipe_sandbox.go), whatever its name, so
+// this finds the sandboxes of recipes prNumberFromSandbox does not know by
+// name - merge, assess-*, file-validate-bug, a repository's own.
+//
+// Only a recipe sandbox (type=recipe, as EnsureRecipeSandbox labels it): an
+// issue's fix sandbox (type=fix) aliased to its PR (AliasSandboxToPR) has the
+// PR's htmlURL too, but goes with its issue (cleanupClosedIssueSandboxes) -
+// it may outlive a PR closed unmerged, and its collection reports the issue.
+// A sandbox named as an issue's is left to that pass even if relabelled. The
+// overseer's sandbox, and one whose htmlURL is an issue or the repository, are
+// not a PR's either.
+func recipePRFromSandbox(item *unstructured.Unstructured, owner, repo string) (int, bool) {
+	name := item.GetName()
+	if owner == "" || repo == "" || strings.HasPrefix(name, "overseer-") || item.GetLabels()[factorysandbox.LabelType] != "recipe" {
+		return 0, false
+	}
+	if _, issue := issueNumberFromSandboxName(name); issue {
+		return 0, false
+	}
+	u := strings.TrimSuffix(item.GetAnnotations()["htmlURL"], "/")
+	prefix := "https://github.com/" + owner + "/" + repo + "/pull/"
+	if len(u) <= len(prefix) || !strings.EqualFold(u[:len(prefix)], prefix) {
+		return 0, false
+	}
+	num, err := strconv.Atoi(u[len(prefix):])
+	return num, err == nil && num > 0
 }
 
 // issueNumberFromSandboxName extracts the issue number encoded in a workflow
