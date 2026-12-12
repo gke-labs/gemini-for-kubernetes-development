@@ -24,6 +24,7 @@
 name: plan
 on: [issue]
 as: coder
+warm: true          # builds: restore a sandbox this creates from the warm snapshot
 task-type: plan
 
 inputs:

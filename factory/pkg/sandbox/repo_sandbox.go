@@ -197,6 +197,9 @@ func slugifyName(s string) string {
 type RepoSandbox struct {
 	Prefix, Key string
 	Size        Size
+	// Warm restores a new one from the warm snapshot (the recipe's
+	// warm:): restoreFromWarmSnapshot.
+	Warm bool
 }
 
 // Size is a repository sandbox's size, every field of it from the recipe.
@@ -289,6 +292,7 @@ func EnsureRepoSandbox(ctx context.Context, kubeClient *clients.KubernetesClient
 			ServiceAccountName:    DeployerServiceAccount,
 		},
 	}
+	opt.Annotations = warmAnnotations(s.Warm, opt.Annotations)
 	sbObj, svc := NewAgentSandbox(opt)
 	if err := createSandbox(ctx, kubeClient, namespace, sbObj, svc); err != nil {
 		return "", err

@@ -123,13 +123,41 @@ func restoreWorkspace(sb *unstructured.Unstructured, snapshot string, restoreSiz
 	sb.SetAnnotations(a)
 }
 
+// AnnotationWantsWarm, "true", asks for a new sandbox to be restored from
+// the warm snapshot: set from the warm: of the recipe whose run creates it
+// (recipe.Recipe.Warm).
+const AnnotationWantsWarm = "factory.gemini.google.com/wants-warm"
+
+// warmAnnotations is annotations with AnnotationWantsWarm added when warm.
+func warmAnnotations(warm bool, annotations map[string]string) map[string]string {
+	if !warm {
+		return annotations
+	}
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[AnnotationWantsWarm] = "true"
+	return annotations
+}
+
+// wantsWarm reports whether a new sandbox is restored from the warm
+// snapshot: one the recipe creating it asked for warm (AnnotationWantsWarm),
+// and an agent sandbox (a chore's: few, long lived, and building). GCE
+// makes a zonal disk from one snapshot at most 6 times an hour
+// (RESOURCE_OPERATION_RATE_EXCEEDED); restoring every new sandbox - review,
+// merge, triage, assess - held pods Pending for up to 50 minutes
+// (2026-12-12).
+func wantsWarm(sb *unstructured.Unstructured) bool {
+	return sb.GetLabels()[LabelType] == "agent" || sb.GetAnnotations()[AnnotationWantsWarm] == "true"
+}
+
 // restoreFromWarmSnapshot restores a new sandbox's workspace from the
 // repository's warm snapshot, if it has one. The warm sandbox itself never
 // is. Without a snapshot, or when looking for one fails (no snapshot API,
 // no permission), the disk is empty, as it was before warm workspaces.
 func restoreFromWarmSnapshot(ctx context.Context, kubeClient *clients.KubernetesClient, namespace string, sb *unstructured.Unstructured) {
 	repo := sb.GetAnnotations()["repo"]
-	if repo == "" || sb.GetLabels()[LabelWarmWorkspace] != "" {
+	if repo == "" || sb.GetLabels()[LabelWarmWorkspace] != "" || !wantsWarm(sb) {
 		return
 	}
 	containers, _, _ := unstructured.NestedSlice(sb.Object, "spec", "podTemplate", "spec", "containers")

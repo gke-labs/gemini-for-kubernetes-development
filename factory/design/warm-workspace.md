@@ -8,6 +8,18 @@ On 2026-10-09, `generate-types-and-mappers` was timed in a sandbox of the same s
 
 This note gives a sandbox a workspace disk restored from a snapshot of a warmed one: the repository checked out, its modules downloaded, its build cache filled. Each sandbox gets its own copy of the snapshot (copy on write), so no write of one sandbox reaches another.
 
+## Which sandboxes are restored
+
+GCE makes a zonal disk from one snapshot at most once every ten minutes, in bursts of at most 6 an hour ([restore-snapshot](https://docs.cloud.google.com/compute/docs/disks/restore-snapshot)); past that, provisioning fails with `RESOURCE_OPERATION_RATE_EXCEEDED` and retries with backoff. On 2026-12-12 a burst of new review and merge sandboxes on the KCC overseer, all restored from one snapshot, held pods Pending for up to 50 minutes, longer than a task waits for its pod.
+
+So warm is the recipe's to ask for (`warm: true`), and only a **new** sandbox is restored: waking a suspended one reattaches its disk. The recipe whose run creates a sandbox decides (`wantsWarm`, `pkg/sandbox/warm.go`):
+
+- factory's recipes that build ask: fix, fix-with-plan, plan, the care recipes, adopt, workflow, and review. A repository's that builds (KCC's validate-kind) sets `warm: true` too.
+- the rest start on an empty disk and clone: triage, merge, the assessments, file-validate-bug, research, summarize.
+- an agent sandbox (a chore's) is always restored.
+
+A recipe runs on an issue in the issue's fix sandbox, so a triage that came first would make that sandbox, cold, for the fix after it. A triage runs in a sandbox of its own instead (`own-sandbox: true`, `<recipe>-<repo>-<N>`, as review and merge already do on a PR), and the issue's fix sandbox is always made by a recipe that builds. An own sandbox on an issue is collected when the issue closes, as a PR's is when the PR closes.
+
 ## Where things are today
 
 - **The disk.** The workspace is a PVC from the Sandbox's `volumeClaimTemplates` (`workspaces-pvc`, `pkg/sandbox/manifests.go`), mounted at `/workspaces`. Its size and class come from `workspaceDiskSize` and `workspaceStorageClass`; KCC uses 40Gi `premium-rwo` (`pd.csi.storage.gke.io`, pd-ssd).

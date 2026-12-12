@@ -631,7 +631,7 @@ func runRecipeIn(ctx context.Context, opts recipeRunOpts, recipeArg, itemURL, ru
 		sb := rec.Sandbox
 		fmt.Printf("Ensuring the %s sandbox %s for %s/%s...\n", sb.Prefix, sandboxKey, it.Owner, it.Repo)
 		sandboxName, err = factorysandbox.EnsureRepoSandbox(ctx, kubeClient, rootFlags.Namespace, factorysandbox.RepoSandbox{
-			Prefix: sb.Prefix, Key: sandboxKey,
+			Prefix: sb.Prefix, Key: sandboxKey, Warm: rec.Warm,
 			Size: factorysandbox.Size{Disk: sb.Disk, EphemeralStorage: sb.EphemeralStorage,
 				CPURequest: sb.CPURequest, CPULimit: sb.CPULimit, MemoryRequest: sb.MemoryRequest, MemoryLimit: sb.MemoryLimit},
 		}, it.Repo, cloneURL, htmlURL, rootFlags.Image, rootFlags.StorageClass, rootFlags.ResolvedSecrets, rootFlags.ResolvedEnvs, user)
@@ -640,10 +640,16 @@ func runRecipeIn(ctx context.Context, opts recipeRunOpts, recipeArg, itemURL, ru
 		if rec.OwnSandbox() {
 			// No recipe holding the token has run there - nor, for a
 			// merger, any other identity.
-			sandboxName, err = factorysandbox.EnsureRecipeSandbox(ctx, kubeClient, rootFlags.Namespace, it.Repo, it.Number, rec.Name, cloneURL, htmlURL, rootFlags.Image, rootFlags.DiskSize, rootFlags.StorageClass, rootFlags.EphemeralStorage, rootFlags.ResolvedSecrets, rootFlags.ResolvedEnvs, user)
+			sandboxName, err = factorysandbox.EnsureRecipeSandbox(ctx, kubeClient, rootFlags.Namespace, it.Repo, it.Number, rec.Name, rec.Warm, cloneURL, htmlURL, rootFlags.Image, rootFlags.DiskSize, rootFlags.StorageClass, rootFlags.EphemeralStorage, rootFlags.ResolvedSecrets, rootFlags.ResolvedEnvs, user)
 		} else {
-			sandboxName, err = factorysandbox.EnsurePRSandbox(ctx, kubeClient, rootFlags.Namespace, it.Repo, it.Number, cloneURL, htmlURL, standard["pr_title"], rootFlags.Image, rootFlags.DiskSize, rootFlags.StorageClass, rootFlags.EphemeralStorage, rootFlags.ResolvedSecrets, rootFlags.ResolvedEnvs, user)
+			sandboxName, err = factorysandbox.EnsurePRSandbox(ctx, kubeClient, rootFlags.Namespace, it.Repo, it.Number, rec.Warm, cloneURL, htmlURL, standard["pr_title"], rootFlags.Image, rootFlags.DiskSize, rootFlags.StorageClass, rootFlags.EphemeralStorage, rootFlags.ResolvedSecrets, rootFlags.ResolvedEnvs, user)
 		}
+	case rec.OwnSandbox():
+		// An issue's recipe of its own sandbox (a triage's): the issue's
+		// fix sandbox is left to the recipes that build, so the first of
+		// them makes it, warm.
+		fmt.Printf("Ensuring the %s sandbox for #%d...\n", rec.Name, it.Number)
+		sandboxName, err = factorysandbox.EnsureRecipeSandbox(ctx, kubeClient, rootFlags.Namespace, it.Repo, it.Number, rec.Name, rec.Warm, cloneURL, htmlURL, rootFlags.Image, rootFlags.DiskSize, rootFlags.StorageClass, rootFlags.EphemeralStorage, rootFlags.ResolvedSecrets, rootFlags.ResolvedEnvs, user)
 	default:
 		// A step continuing its group's PR runs in the group's first
 		// step's sandbox: the PR's branch is checked out there, its builds
@@ -653,7 +659,7 @@ func runRecipeIn(ctx context.Context, opts recipeRunOpts, recipeArg, itemURL, ru
 			key = strconv.Itoa(group.In)
 		}
 		fmt.Printf("Ensuring the sandbox for #%s...\n", key)
-		sandboxName, err = factorysandbox.EnsureFixSandbox(ctx, kubeClient, rootFlags.Namespace, it.Repo, key, cloneURL, htmlURL, standard["issue_title"], rootFlags.Image, rootFlags.DiskSize, rootFlags.StorageClass, rootFlags.EphemeralStorage, rootFlags.ResolvedSecrets, rootFlags.ResolvedEnvs, user)
+		sandboxName, err = factorysandbox.EnsureFixSandbox(ctx, kubeClient, rootFlags.Namespace, it.Repo, key, rec.Warm, cloneURL, htmlURL, standard["issue_title"], rootFlags.Image, rootFlags.DiskSize, rootFlags.StorageClass, rootFlags.EphemeralStorage, rootFlags.ResolvedSecrets, rootFlags.ResolvedEnvs, user)
 	}
 	if err != nil {
 		return fmt.Errorf("ensuring the sandbox: %w", err)

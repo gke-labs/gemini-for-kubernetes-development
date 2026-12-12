@@ -16,6 +16,7 @@ name: fix-with-plan
 timeout: 3h
 on: [issue]
 as: coder
+warm: true          # builds: restore a sandbox this creates from the warm snapshot
 task-type: fix
 
 inputs:

@@ -5,6 +5,7 @@
 name: triage
 on: [issue]
 as: coder
+own-sandbox: true   # its result is its comment: leave the fix sandbox to the recipes that build
 
 inputs:
   instructions:

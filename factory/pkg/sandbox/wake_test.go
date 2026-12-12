@@ -18,7 +18,7 @@ func TestReusedSandboxIsWoken(t *testing.T) {
 	_ = unstructured.SetNestedField(sb.Object, int64(0), "spec", "replicas")
 	kc := prClients(t, ns, sb)
 
-	name, err := sandbox.EnsureRecipeSandbox(context.Background(), kc, ns, "open-rl", 7, "review", "", "", "", "", "", "", nil, nil, "")
+	name, err := sandbox.EnsureRecipeSandbox(context.Background(), kc, ns, "open-rl", 7, "review", false, "", "", "", "", "", "", nil, nil, "")
 	if err != nil {
 		t.Fatalf("EnsureRecipeSandbox: %v", err)
 	}

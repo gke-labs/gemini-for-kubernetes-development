@@ -22,6 +22,7 @@ name: care-comments
 label: Address comments
 on: [my-pr]
 as: author
+warm: true          # builds: restore a sandbox this creates from the warm snapshot
 session: care
 
 inputs:

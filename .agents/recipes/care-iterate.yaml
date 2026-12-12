@@ -18,6 +18,7 @@ name: care-iterate
 label: Iterate
 on: [my-pr]
 as: author
+warm: true          # builds: restore a sandbox this creates from the warm snapshot
 session: care
 
 inputs:

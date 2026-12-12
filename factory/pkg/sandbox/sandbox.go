@@ -151,9 +151,12 @@ func labelValue(s string) string {
 // EnsureFixSandbox creates (or reuses) the sandbox for repoName's issue (or
 // named task) taskID, fix-<repo>-<taskID>. Plan and triage run in it too.
 // It carries the issue's title (AnnotationTitle), kept as the issue's is.
-func EnsureFixSandbox(ctx context.Context, kubeClient *clients.KubernetesClient, namespace, repoName, taskID, cloneURL, htmlURL, taskTitle, image, diskSize, storageClass, ephemeralStorage string, secrets []SecretMount, envs []EnvVar, user string) (string, error) {
+//
+// A new one is restored from the warm snapshot only when warm is set (the
+// recipe's warm:): restoreFromWarmSnapshot.
+func EnsureFixSandbox(ctx context.Context, kubeClient *clients.KubernetesClient, namespace, repoName, taskID string, warm bool, cloneURL, htmlURL, taskTitle, image, diskSize, storageClass, ephemeralStorage string, secrets []SecretMount, envs []EnvVar, user string) (string, error) {
 	name := fmt.Sprintf("fix-%s-%s", repoName, taskID)
-	return ensureFixSandbox(ctx, kubeClient, namespace, name, IssueLabels(repoName, taskID), nil, sandboxTitle{taskTitle, true}, repoName, cloneURL, htmlURL, image, diskSize, storageClass, ephemeralStorage, secrets, envs, user)
+	return ensureFixSandbox(ctx, kubeClient, namespace, name, IssueLabels(repoName, taskID), warmAnnotations(warm, nil), sandboxTitle{taskTitle, true}, repoName, cloneURL, htmlURL, image, diskSize, storageClass, ephemeralStorage, secrets, envs, user)
 }
 
 // AnnotationTitle is the title of the issue or PR a fix sandbox works on:
@@ -180,7 +183,7 @@ const LabelPR = "factory.gemini.google.com/pr"
 //
 // prTitle names the sandbox (AnnotationTitle) only where it has no title:
 // the fix's sandbox keeps its issue's.
-func EnsurePRSandbox(ctx context.Context, kubeClient *clients.KubernetesClient, namespace, repoName string, prNum int, cloneURL, prURL, prTitle, image, diskSize, storageClass, ephemeralStorage string, secrets []SecretMount, envs []EnvVar, user string) (string, error) {
+func EnsurePRSandbox(ctx context.Context, kubeClient *clients.KubernetesClient, namespace, repoName string, prNum int, warm bool, cloneURL, prURL, prTitle, image, diskSize, storageClass, ephemeralStorage string, secrets []SecretMount, envs []EnvVar, user string) (string, error) {
 	name, err := PRFixSandbox(ctx, kubeClient, namespace, repoName, prNum, prURL)
 	if err != nil {
 		return "", err
@@ -189,7 +192,7 @@ func EnsurePRSandbox(ctx context.Context, kubeClient *clients.KubernetesClient, 
 		name = fmt.Sprintf("fix-%s-%d", repoName, prNum)
 	}
 	labels := map[string]string{LabelRepo: labelValue(repoName), LabelPR: strconv.Itoa(prNum)}
-	return ensureFixSandbox(ctx, kubeClient, namespace, name, labels, map[string]string{"pr": strconv.Itoa(prNum)}, sandboxTitle{prTitle, false}, repoName, cloneURL, prURL, image, diskSize, storageClass, ephemeralStorage, secrets, envs, user)
+	return ensureFixSandbox(ctx, kubeClient, namespace, name, labels, warmAnnotations(warm, map[string]string{"pr": strconv.Itoa(prNum)}), sandboxTitle{prTitle, false}, repoName, cloneURL, prURL, image, diskSize, storageClass, ephemeralStorage, secrets, envs, user)
 }
 
 // PRFixSandbox is the fix sandbox in namespace aliased to PR prNum of
