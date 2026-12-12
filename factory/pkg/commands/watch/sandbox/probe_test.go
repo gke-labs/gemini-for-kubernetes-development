@@ -86,3 +86,23 @@ func TestIsTaskRunningAsksTheTaskServer(t *testing.T) {
 		})
 	}
 }
+
+// A suspended sandbox runs no task, whatever its mark says, and is not
+// asked: asking would wake it and wait for its pod.
+func TestIsTaskRunningDoesNotWakeASuspendedSandbox(t *testing.T) {
+	prev := connectTasks
+	connectTasks = func(context.Context, string, string) (taskServer, error) {
+		t.Error("connected to a suspended sandbox's task server")
+		return nil, errors.New("no")
+	}
+	t.Cleanup(func() { connectTasks = prev })
+
+	sb := newSandbox("fix-x", map[string]interface{}{annotationLastTaskState: "Running", annotationLastTaskType: "fix"})
+	sb.Object["spec"] = map[string]interface{}{"replicas": int64(0)}
+	svc := NewService(ServiceConfig{Namespace: testNamespace}, ServiceDeps{Kube: newFakeKubeClient(t, sb)})
+
+	running, err := svc.IsTaskRunning(context.Background(), "fix-x")
+	if err != nil || running {
+		t.Errorf("IsTaskRunning = %v, %v; want false", running, err)
+	}
+}
