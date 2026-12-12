@@ -12,6 +12,11 @@ var (
 
 // ExtractReviewInstructions parses one or more markdown bodies (e.g. PR description, parent Issue body)
 // and returns all lines under a "#/## Review Instructions" section up until the next heading of equal or higher level.
+// A fenced code block in the section is not an instruction: an agent that
+// pastes a log or a manifest under it (KCC #17958, an audit log under a
+// "### Cloud Audit Log Sample" subheading) must not turn each of its lines
+// into one, or a line that looks like a path into a file the review fails
+// to find.
 func ExtractReviewInstructions(bodies ...string) []string {
 	for _, body := range bodies {
 		instructions := parseReviewInstructionsSection(body)
@@ -30,6 +35,7 @@ func parseReviewInstructionsSection(body string) []string {
 	lines := strings.Split(body, "\n")
 	var instructions []string
 	inSection := false
+	inFence := false
 	sectionLevel := 0
 
 	for _, rawLine := range lines {
@@ -43,8 +49,12 @@ func parseReviewInstructionsSection(body string) []string {
 			continue
 		}
 
+		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+			inFence = !inFence
+			continue
+		}
 		// Check if we hit a heading of equal or higher level (# up to sectionLevel)
-		if strings.HasPrefix(line, "#") {
+		if !inFence && strings.HasPrefix(line, "#") {
 			hashes := 0
 			for _, ch := range line {
 				if ch == '#' {
@@ -59,7 +69,7 @@ func parseReviewInstructionsSection(body string) []string {
 			}
 		}
 
-		if line == "" || strings.HasPrefix(line, "<!--") {
+		if inFence || line == "" || strings.HasPrefix(line, "<!--") {
 			continue
 		}
 
