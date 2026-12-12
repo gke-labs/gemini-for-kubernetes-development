@@ -167,7 +167,11 @@ func (m *TaskQueueManager) GetQueueResponse() api.QueueResponse {
 	}
 
 	failures := make([]api.QueueFailure, 0, len(m.failures))
+	cutoff := now.Add(-maxFailureAge)
 	for i := len(m.failures) - 1; i >= 0; i-- {
+		if m.failures[i].At.Before(cutoff) {
+			continue // past maxFailureAge, while the watch runs on
+		}
 		failures = append(failures, m.failures[i].Item())
 	}
 

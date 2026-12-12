@@ -110,6 +110,13 @@ func (w *Watcher) Run(ctx context.Context) error {
 			defer wg.Done()
 			_ = w.dispatcher.Run(github.WithComponent(daemonCtx, "dispatcher"))
 		}()
+		if p := w.newFailurePruner(); p != nil {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_ = p.Run(github.WithComponent(daemonCtx, "failures"))
+			}()
+		}
 		if w.sandboxRules != nil {
 			wg.Add(1)
 			go func() {

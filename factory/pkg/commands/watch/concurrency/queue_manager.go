@@ -72,6 +72,12 @@ const runsKeptFor = 30 * 24 * time.Hour
 // maxDrops bounds the drops the queue remembers for its readers.
 const maxDrops = 50
 
+// maxFailureAge is how long a failure stays on the list its readers see
+// (the overseer page's "Needs attention"): an older one is dropped, as is
+// one whose issue or PR has closed (ForgetFailures). The processed task
+// file it was read from stays, for the rules' history.
+const maxFailureAge = 7 * 24 * time.Hour
+
 // maxFailures bounds the failures the queue remembers for its readers.
 const maxFailures = 50
 
@@ -240,8 +246,9 @@ func (m *TaskQueueManager) LoadFromDisk() error {
 	// The failures served with the queue, from the processed tasks that
 	// failed last, so that a restart does not hide them.
 	m.failures = nil
+	cutoff := time.Now().Add(-maxFailureAge)
 	for fn, t := range m.processed {
-		if t.Status == api.StatusFailed {
+		if t.Status == api.StatusFailed && t.CompletedAt.After(cutoff) {
 			m.failures = append(m.failures, api.Failure{FileName: fn, Number: t.Number, URL: t.URL, Type: t.Type, Rule: t.Rule, Recipe: t.Recipe, Error: t.Error, At: t.CompletedAt})
 		}
 	}
@@ -852,6 +859,29 @@ func moveTaskFile(srcDir, dstDir, filename string, task *api.QueueTask) error {
 		_ = writeTaskAtomically(dstDir, filename, task)
 	}
 	return nil
+}
+
+// Failures returns the failures the queue keeps for its readers, oldest
+// first: the tasks that failed in the last maxFailureAge and have not
+// succeeded since.
+func (m *TaskQueueManager) Failures() []api.Failure {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return slices.Clone(m.failures)
+}
+
+// ForgetFailures drops the named failures from the list its readers see -
+// a failure whose issue or PR has closed needs no one's attention - and
+// reports how many it dropped. Their processed task files stay.
+func (m *TaskQueueManager) ForgetFailures(fileNames []string) int {
+	if len(fileNames) == 0 {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	before := len(m.failures)
+	m.failures = slices.DeleteFunc(m.failures, func(f api.Failure) bool { return slices.Contains(fileNames, f.FileName) })
+	return before - len(m.failures)
 }
 
 // noteOutcome keeps the failures list: a failed task replaces any earlier

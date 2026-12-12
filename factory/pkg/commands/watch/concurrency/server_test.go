@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -560,5 +561,65 @@ func TestFailuresAreServedUntilTheTaskSucceeds(t *testing.T) {
 	}
 	if got := m.GetQueueResponse().Failures; len(got) != 1 || got[0].Number != 2 {
 		t.Errorf("after #1 succeeded, failures = %+v, want #2 alone", got)
+	}
+}
+
+// A failure older than maxFailureAge is not served, neither while the
+// watch runs on nor after a restart; ForgetFailures drops the named ones.
+func TestFailuresAgeOutAndCanBeForgotten(t *testing.T) {
+	dir := t.TempDir()
+	m := newTestQueueManager(dir)
+	for _, n := range []int{1, 2, 3} {
+		fn := fmt.Sprintf("task-pr-%d-rule-comments.yaml", n)
+		task := &api.QueueTask{Type: api.TypePRRule, Number: n}
+		if err := m.Enqueue(fn, task); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.StartTask(fn, task); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.FailTask(fn, task, "boom"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// #1 failed eight days ago: in memory, and in its processed file.
+	old := time.Now().Add(-maxFailureAge - 24*time.Hour)
+	m.mu.Lock()
+	for i := range m.failures {
+		if m.failures[i].Number == 1 {
+			m.failures[i].At = old
+		}
+	}
+	p := m.processed["task-pr-1-rule-comments.yaml"]
+	p.CompletedAt = old
+	if err := writeTaskAtomically(m.processedDir, "task-pr-1-rule-comments.yaml", p); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Unlock()
+
+	numbers := func(fs []api.QueueFailure) []int {
+		var ns []int
+		for _, f := range fs {
+			ns = append(ns, f.Number)
+		}
+		return ns
+	}
+	if got := numbers(m.GetQueueResponse().Failures); !slices.Equal(got, []int{3, 2}) {
+		t.Errorf("served failures = %v, want [3 2]", got)
+	}
+	restarted := newTestQueueManager(dir)
+	if got := len(restarted.Failures()); got != 2 {
+		t.Errorf("after a restart, %d failures kept, want 2", got)
+	}
+
+	if n := m.ForgetFailures([]string{"task-pr-2-rule-comments.yaml", "task-pr-9-rule-comments.yaml"}); n != 1 {
+		t.Errorf("ForgetFailures dropped %d, want 1", n)
+	}
+	if got := numbers(m.GetQueueResponse().Failures); !slices.Equal(got, []int{3}) {
+		t.Errorf("after forgetting #2, served failures = %v, want [3]", got)
+	}
+	if m.GetProcessedTask("task-pr-2-rule-comments.yaml") == nil {
+		t.Error("forgetting a failure removed its processed task")
 	}
 }
