@@ -90,6 +90,17 @@ func warmTestSandbox(name, repo, image, disk string, labels map[string]string) (
 	return sb, svc.Name
 }
 
+var fixLabels = map[string]string{LabelType: "fix"}
+
+// warmFixSandbox is a fix sandbox a warm: recipe creates.
+func warmFixSandbox(name, repo, image, disk string) (*unstructured.Unstructured, string) {
+	sb, svc := warmTestSandbox(name, repo, image, disk, fixLabels)
+	a := sb.GetAnnotations()
+	a[AnnotationWantsWarm] = "true"
+	sb.SetAnnotations(a)
+	return sb, svc
+}
+
 func workspaceClaim(t *testing.T, sb *unstructured.Unstructured) map[string]interface{} {
 	t.Helper()
 	claims, _, _ := unstructured.NestedSlice(sb.Object, "spec", "volumeClaimTemplates")
@@ -101,7 +112,7 @@ func workspaceClaim(t *testing.T, sb *unstructured.Unstructured) map[string]inte
 
 func TestCreateSandboxRestoresFromTheWarmSnapshot(t *testing.T) {
 	kc := warmTestClients(warmTestSnapshot("warm-kcc-1", "k8s-config-connector", "img:1", time.Now().Add(-time.Hour), true, time.Now().Add(time.Hour)))
-	sb, _ := warmTestSandbox("fix-k8s-config-connector-1", "k8s-config-connector", "img:1", "10Gi", nil)
+	sb, _ := warmFixSandbox("fix-k8s-config-connector-1", "k8s-config-connector", "img:1", "10Gi")
 	createSandboxForTest(t, kc, sb)
 	got, _ := kc.DynamicClient.Resource(k8s.SandboxGVR).Namespace("ns").Get(context.Background(), sb.GetName(), metav1.GetOptions{})
 	claim := workspaceClaim(t, got)
@@ -119,7 +130,7 @@ func TestCreateSandboxRestoresFromTheWarmSnapshot(t *testing.T) {
 
 func TestCreateSandboxKeepsALargerDisk(t *testing.T) {
 	kc := warmTestClients(warmTestSnapshot("warm-kcc-1", "k8s-config-connector", "img:1", time.Now().Add(-time.Hour), true, time.Now().Add(time.Hour)))
-	sb, _ := warmTestSandbox("fix-k8s-config-connector-1", "k8s-config-connector", "img:1", "100Gi", nil)
+	sb, _ := warmFixSandbox("fix-k8s-config-connector-1", "k8s-config-connector", "img:1", "100Gi")
 	createSandboxForTest(t, kc, sb)
 	if size, _, _ := unstructured.NestedString(workspaceClaim(t, sb), "spec", "resources", "requests", "storage"); size != "100Gi" {
 		t.Fatalf("storage = %s, want 100Gi", size)
@@ -131,7 +142,7 @@ func TestCreateSandboxKeepsALargerDisk(t *testing.T) {
 // image rather than starting on an empty disk.
 func TestCreateSandboxRestoresFromAnotherImagesSnapshot(t *testing.T) {
 	kc := warmTestClients(warmTestSnapshot("warm-kcc-old-image", "k8s-config-connector", "img:old", time.Now().Add(-time.Hour), true, time.Now().Add(time.Hour)))
-	sb, _ := warmTestSandbox("fix-k8s-config-connector-1", "k8s-config-connector", "img:new", "", nil)
+	sb, _ := warmFixSandbox("fix-k8s-config-connector-1", "k8s-config-connector", "img:new", "")
 	restoreFromWarmSnapshot(context.Background(), kc, "ns", sb)
 	if ds, _, _ := unstructured.NestedMap(workspaceClaim(t, sb), "spec", "dataSource"); ds["name"] != "warm-kcc-old-image" {
 		t.Fatalf("dataSource = %v, want the other image's snapshot", ds)
@@ -144,7 +155,7 @@ func TestCreateSandboxWithoutASnapshot(t *testing.T) {
 		"no API": warmTestClientsWithoutTheAPI(),
 	} {
 		t.Run(name, func(t *testing.T) {
-			sb, _ := warmTestSandbox("fix-k8s-config-connector-1", "k8s-config-connector", "img:1", "10Gi", nil)
+			sb, _ := warmFixSandbox("fix-k8s-config-connector-1", "k8s-config-connector", "img:1", "10Gi")
 			createSandboxForTest(t, kc, sb)
 			if _, found, _ := unstructured.NestedMap(workspaceClaim(t, sb), "spec", "dataSource"); found {
 				t.Fatal("restored without a snapshot")
@@ -167,5 +178,40 @@ func createSandboxForTest(t *testing.T, kc *clients.KubernetesClient, sb *unstru
 	_, svc := NewAgentSandbox(AgentSandboxOptions{DevSandboxOptions: DevSandboxOptions{Name: sb.GetName(), Namespace: "ns"}})
 	if err := createSandbox(context.Background(), kc, "ns", sb, svc); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Only a sandbox whose creating recipe asks (warm:), or an agent
+// sandbox, is restored: GCE makes disks from one snapshot at most 6 times
+// an hour, so a triage's, a review's or a merge's starts empty.
+func TestOnlyAskingAndAgentSandboxesAreRestored(t *testing.T) {
+	for name, tc := range map[string]struct {
+		labels      map[string]string
+		annotations map[string]string
+		restored    bool
+	}{
+		"fix, cold recipe": {labels: map[string]string{LabelType: "fix"}},
+		"fix, warm recipe": {labels: map[string]string{LabelType: "fix"}, annotations: map[string]string{AnnotationWantsWarm: "true"}, restored: true},
+		"agent":            {labels: map[string]string{LabelType: "agent"}, restored: true},
+		"review recipe":    {labels: map[string]string{LabelType: "recipe"}},
+		"warm recipe":      {labels: map[string]string{LabelType: "recipe"}, annotations: map[string]string{AnnotationWantsWarm: "true"}, restored: true},
+		"research":         {labels: map[string]string{LabelType: "rsch"}},
+		"research, asks":   {labels: map[string]string{LabelType: "rsch"}, annotations: map[string]string{AnnotationWantsWarm: "true"}, restored: true},
+		"no type":          {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kc := warmTestClients(warmTestSnapshot("warm-kcc-1", "k8s-config-connector", "img:1", time.Now().Add(-time.Hour), true, time.Now().Add(time.Hour)))
+			sb, _ := warmTestSandbox("sb-1", "k8s-config-connector", "img:1", "", tc.labels)
+			a := sb.GetAnnotations()
+			for k, v := range tc.annotations {
+				a[k] = v
+			}
+			sb.SetAnnotations(a)
+			restoreFromWarmSnapshot(context.Background(), kc, "ns", sb)
+			ds, _, _ := unstructured.NestedMap(workspaceClaim(t, sb), "spec", "dataSource")
+			if got := ds["name"] == "warm-kcc-1"; got != tc.restored {
+				t.Errorf("restored = %v (dataSource %v), want %v", got, ds, tc.restored)
+			}
+		})
 	}
 }

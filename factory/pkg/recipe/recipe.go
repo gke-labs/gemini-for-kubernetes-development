@@ -123,6 +123,23 @@ type Recipe struct {
 	// Sandbox is the sandbox a recipe on a repository runs in, required
 	// for one (SandboxDecl). Like TaskOutput it is factory's.
 	Sandbox *SandboxDecl `yaml:"sandbox,omitempty"`
+	// Warm restores a sandbox the recipe's run creates from the warm
+	// workspace snapshot (design/warm-workspace.md): the checkout and the
+	// module and build caches. Unset, a sandbox it creates starts on an
+	// empty disk and clones. Only a new sandbox is restored, so it is the
+	// recipe that creates an issue's or PR's fix sandbox that decides: a
+	// recipe that builds (fix, plan, care) sets it, and one that does not
+	// (triage, merge, assess) either leaves it unset or runs in a sandbox
+	// of its own (OwnSandbox). GCE makes a zonal disk from one snapshot at
+	// most 6 times an hour. Like TaskOutput it is factory's.
+	Warm bool `yaml:"warm,omitempty"`
+	// OwnSandboxDecl, own-sandbox: true, runs the recipe on an issue or a
+	// PR in a sandbox of its own, <recipe>-<repo>-<number>, rather than in
+	// the item's fix sandbox (OwnSandbox): one that writes nothing the
+	// fix needs (a triage, whose result is its comment) and so need not
+	// make the fix sandbox, or its disk cold. Like TaskOutput it is
+	// factory's.
+	OwnSandboxDecl bool `yaml:"own-sandbox,omitempty"`
 
 	// Source is where the recipe was loaded from, set by whoever loads it
 	// and never part of the file: SourceBuiltin, a local file's path, or
@@ -512,12 +529,13 @@ func (r *Recipe) validateMerger() error {
 	return nil
 }
 
-// OwnSandbox reports whether the recipe runs on a PR in a sandbox of its
-// own (<recipe>-<repo>-<n>) rather than the PR's fix sandbox: a recipe
-// whose token must not meet the agent there (credentials clone), or a
-// merger, whose token must not meet another identity's.
+// OwnSandbox reports whether the recipe runs on an issue or a PR in a
+// sandbox of its own (<recipe>-<repo>-<n>) rather than the item's fix
+// sandbox: a recipe whose token must not meet the agent there
+// (credentials clone), a merger, whose token must not meet another
+// identity's, or one that asks (own-sandbox: true).
 func (r *Recipe) OwnSandbox() bool {
-	return r.Credentials == CredentialsClone || r.As == AsMerger
+	return r.Credentials == CredentialsClone || r.As == AsMerger || r.OwnSandboxDecl
 }
 
 // validateSandbox holds a recipe's sandbox: required for a recipe on a
@@ -910,7 +928,7 @@ func ForSandbox(data []byte) ([]byte, error) {
 	}
 	m := doc.Content[0]
 	changed := false
-	for _, k := range []string{"label", "on", "task-output", "task-type", "session", "applicable-when", "sandbox", "timeout", "as"} {
+	for _, k := range []string{"label", "on", "task-output", "task-type", "session", "applicable-when", "sandbox", "warm", "own-sandbox", "timeout", "as"} {
 		if dropKey(m, k) {
 			changed = true
 		}

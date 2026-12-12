@@ -1902,8 +1902,9 @@ func recipeSandbox(name string, annotations map[string]interface{}) *unstructure
 // name, and deleted once the PR is closed: these were left to the 7-day
 // eviction, and filled the cluster's disk. It is only deleted, with none of
 // the PR's side effects (why it closed is asked once, by its own sandbox). A
-// sandbox whose htmlURL is an issue, another repository's PR, or that is the
-// overseer's, is not touched.
+// sandbox whose htmlURL is another repository's PR, or that is the
+// overseer's, is not touched; one whose htmlURL is an issue (a triage's,
+// own-sandbox: true) goes with that issue, closed here too.
 func TestCollectGarbageDeletesRecipeSandboxesOfClosedPRs(t *testing.T) {
 	pr := func(n int) map[string]interface{} {
 		return map[string]interface{}{annotationLastTaskState: "Completed", "htmlURL": fmt.Sprintf("https://github.com/test-owner/test-repo/pull/%d", n)}
@@ -1917,7 +1918,7 @@ func TestCollectGarbageDeletesRecipeSandboxesOfClosedPRs(t *testing.T) {
 				recipeSandbox("merge-test-repo-7", pr(7)),
 				recipeSandbox("assess-controller-test-repo-7", pr(7)),
 				recipeSandbox("file-validate-bug-test-repo-9", pr(9)),
-				recipeSandbox("plan-test-repo-5", issue),
+				recipeSandbox("triage-test-repo-5", issue),
 				recipeSandbox("merge-else-8", other),
 				recipeSandbox("overseer-test", pr(7)),
 			),
@@ -1930,18 +1931,40 @@ func TestCollectGarbageDeletesRecipeSandboxesOfClosedPRs(t *testing.T) {
 
 	r.CollectGarbage(context.Background())
 
-	for _, gone := range []string{"merge-test-repo-7", "assess-controller-test-repo-7", "file-validate-bug-test-repo-9"} {
+	for _, gone := range []string{"merge-test-repo-7", "assess-controller-test-repo-7", "file-validate-bug-test-repo-9", "triage-test-repo-5"} {
 		if sandboxExists(t, r, gone) {
-			t.Errorf("expected %s, a recipe sandbox of a closed PR, to be deleted", gone)
+			t.Errorf("expected %s, a recipe sandbox of a closed PR or issue, to be deleted", gone)
 		}
 	}
-	for _, kept := range []string{"plan-test-repo-5", "merge-else-8", "overseer-test"} {
+	for _, kept := range []string{"merge-else-8", "overseer-test"} {
 		if !sandboxExists(t, r, kept) {
 			t.Errorf("expected %s to be kept", kept)
 		}
 	}
 	if len(why.closedPRs) != 0 {
 		t.Errorf("a recipe sandbox asked why its PR closed: %v", why.closedPRs)
+	}
+}
+
+// A recipe sandbox of an open issue (a triage's) stays.
+func TestCollectGarbageKeepsRecipeSandboxesOfOpenIssues(t *testing.T) {
+	cache := warmCache()
+	cache.openIssues = map[int]bool{5: true}
+	r := New(Config{}, Deps{
+		Sandboxes: NewService(ServiceConfig{Namespace: testNamespace, Owner: "test-owner", Repo: "test-repo"}, ServiceDeps{
+			Kube: newFakeKubeClient(t,
+				recipeSandbox("triage-test-repo-5", map[string]interface{}{annotationLastTaskState: "Completed", "htmlURL": "https://github.com/test-owner/test-repo/issues/5"}),
+			),
+			GitHub: newClosedEntityGitHub(t),
+		}),
+		Locks:    concurrency.NewSandboxLockRegistry(),
+		Entities: cache,
+	})
+
+	r.CollectGarbage(context.Background())
+
+	if !sandboxExists(t, r, "triage-test-repo-5") {
+		t.Error("the recipe sandbox of an open issue was deleted")
 	}
 }
 

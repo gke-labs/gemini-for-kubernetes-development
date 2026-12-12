@@ -24,6 +24,7 @@ name: workflow
 label: Workflow
 on: [issue]
 as: agent
+warm: true          # builds: restore a sandbox this creates from the warm snapshot
 task-type: workflow
 
 inputs:

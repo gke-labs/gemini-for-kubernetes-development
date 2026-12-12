@@ -20,6 +20,7 @@ name: care-ci
 label: Fix CI
 on: [my-pr]
 as: author
+warm: true          # builds: restore a sandbox this creates from the warm snapshot
 inputs:
   instructions:
     type: instructions

@@ -56,7 +56,7 @@ func TestFixSandboxIsLabelledOnCreateAndReuse(t *testing.T) {
 	}}
 	kc := fakeKube(t, ns, old)
 	for _, issue := range []string{"7", "8"} { // reused, created
-		name, err := EnsureFixSandbox(context.Background(), kc, ns, "open-rl", issue, "https://github.com/o/open-rl.git", "", "", "", "", "", "", nil, nil, "")
+		name, err := EnsureFixSandbox(context.Background(), kc, ns, "open-rl", issue, false, "https://github.com/o/open-rl.git", "", "", "", "", "", "", nil, nil, "")
 		if err != nil {
 			t.Fatalf("EnsureFixSandbox(%s): %v", issue, err)
 		}
@@ -163,7 +163,7 @@ func TestReusedFixSandboxLauncher(t *testing.T) {
 	} {
 		kc := fakeKube(t, ns, sb(c.had))
 		Launcher = c.launcher
-		if _, err := EnsureFixSandbox(context.Background(), kc, ns, "open-rl", "7", "", "", "", "", "", "", "", nil, nil, ""); err != nil {
+		if _, err := EnsureFixSandbox(context.Background(), kc, ns, "open-rl", "7", false, "", "", "", "", "", "", "", nil, nil, ""); err != nil {
 			t.Fatal(err)
 		}
 		got, _ := kc.DynamicClient.Resource(k8s.SandboxGVR).Namespace(ns).Get(context.Background(), "fix-open-rl-7", metav1.GetOptions{})
@@ -190,12 +190,12 @@ func TestPRSandboxIsTheFixSandbox(t *testing.T) {
 		"spec": map[string]interface{}{"replicas": int64(1)},
 	}}
 	kc := fakeKube(t, ns, fix)
-	name, err := EnsurePRSandbox(context.Background(), kc, ns, "open-rl", 12, "https://github.com/o/open-rl.git", prURL, "", "", "", "", "", nil, nil, "")
+	name, err := EnsurePRSandbox(context.Background(), kc, ns, "open-rl", 12, false, "https://github.com/o/open-rl.git", prURL, "", "", "", "", "", nil, nil, "")
 	if err != nil || name != "fix-open-rl-7" {
 		t.Fatalf("EnsurePRSandbox(12) = %q, %v; want the fix's sandbox", name, err)
 	}
 
-	name, err = EnsurePRSandbox(context.Background(), kc, ns, "open-rl", 13, "https://github.com/o/open-rl.git", "https://github.com/o/open-rl/pull/13", "", "", "", "", "", nil, nil, "")
+	name, err = EnsurePRSandbox(context.Background(), kc, ns, "open-rl", 13, false, "https://github.com/o/open-rl.git", "https://github.com/o/open-rl/pull/13", "", "", "", "", "", nil, nil, "")
 	if err != nil || name != "fix-open-rl-13" {
 		t.Fatalf("EnsurePRSandbox(13) = %q, %v", name, err)
 	}
@@ -229,14 +229,14 @@ func TestFixSandboxTitle(t *testing.T) {
 		}
 		return got.GetAnnotations()[AnnotationTitle]
 	}
-	if _, err := EnsureFixSandbox(ctx, kc, ns, "open-rl", "7", "", "https://github.com/o/open-rl/issues/7", "Fix the parser", "", "", "", "", nil, nil, ""); err != nil {
+	if _, err := EnsureFixSandbox(ctx, kc, ns, "open-rl", "7", false, "", "https://github.com/o/open-rl/issues/7", "Fix the parser", "", "", "", "", nil, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := title("fix-open-rl-7"); got != "Fix the parser" {
 		t.Errorf("made: title %q", got)
 	}
 	// The issue renamed: the reused sandbox follows.
-	if _, err := EnsureFixSandbox(ctx, kc, ns, "open-rl", "7", "", "https://github.com/o/open-rl/issues/7", "Fix the parser's backoff", "", "", "", "", nil, nil, ""); err != nil {
+	if _, err := EnsureFixSandbox(ctx, kc, ns, "open-rl", "7", false, "", "https://github.com/o/open-rl/issues/7", "Fix the parser's backoff", "", "", "", "", nil, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := title("fix-open-rl-7"); got != "Fix the parser's backoff" {
@@ -246,14 +246,14 @@ func TestFixSandboxTitle(t *testing.T) {
 	if err := AliasSandboxToPR(ctx, kc, ns, "fix-open-rl-7", 12, "https://github.com/o/open-rl/pull/12"); err != nil {
 		t.Fatal(err)
 	}
-	if name, err := EnsurePRSandbox(ctx, kc, ns, "open-rl", 12, "", "https://github.com/o/open-rl/pull/12", "parser: back off", "", "", "", "", nil, nil, ""); err != nil || name != "fix-open-rl-7" {
+	if name, err := EnsurePRSandbox(ctx, kc, ns, "open-rl", 12, false, "", "https://github.com/o/open-rl/pull/12", "parser: back off", "", "", "", "", nil, nil, ""); err != nil || name != "fix-open-rl-7" {
 		t.Fatalf("EnsurePRSandbox(12) = %q, %v", name, err)
 	}
 	if got := title("fix-open-rl-7"); got != "Fix the parser's backoff" {
 		t.Errorf("the PR's run replaced the issue's title: %q", got)
 	}
 	// A PR no fix opened: its own sandbox, the PR's title.
-	if _, err := EnsurePRSandbox(ctx, kc, ns, "open-rl", 13, "", "https://github.com/o/open-rl/pull/13", "docs: typo", "", "", "", "", nil, nil, ""); err != nil {
+	if _, err := EnsurePRSandbox(ctx, kc, ns, "open-rl", 13, false, "", "https://github.com/o/open-rl/pull/13", "docs: typo", "", "", "", "", nil, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := title("fix-open-rl-13"); got != "docs: typo" {
@@ -306,7 +306,7 @@ func TestReusedSandboxMovesToTheCallersImage(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := EnsureFixSandbox(context.Background(), kc, ns, "open-rl", "7", "", "", "", c.configured, "", "", "", nil, nil, ""); err != nil {
+			if _, err := EnsureFixSandbox(context.Background(), kc, ns, "open-rl", "7", false, "", "", "", c.configured, "", "", "", nil, nil, ""); err != nil {
 				t.Fatal(err)
 			}
 			got, _ := kc.DynamicClient.Resource(k8s.SandboxGVR).Namespace(ns).Get(context.Background(), name, metav1.GetOptions{})

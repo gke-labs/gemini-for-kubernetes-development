@@ -18,6 +18,7 @@ name: review
 timeout: 45m
 on: [pr]
 as: reviewer
+warm: true          # builds: restore a sandbox this creates from the warm snapshot
 credentials: clone
 
 inputs:

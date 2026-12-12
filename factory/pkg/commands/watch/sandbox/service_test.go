@@ -217,3 +217,41 @@ func TestServiceSuspend(t *testing.T) {
 		t.Errorf("Expected replicas=0 after suspend, got %d", rep)
 	}
 }
+
+// A recipe of its own sandbox - a built-in's (review, merge, triage) or,
+// through OwnSandbox, a repository's - resolves to <recipe>-<repo>-<n> on an
+// issue as on a PR, as factory recipe makes it; any other to the item's fix
+// sandbox.
+func TestResolveNameOwnSandboxRecipes(t *testing.T) {
+	ctx := context.Background()
+	builtin := NewService(ServiceConfig{Namespace: testNamespace, Repo: "test-repo"}, ServiceDeps{Kube: newFakeKubeClient(t)})
+	for _, tc := range []struct {
+		typ    api.TaskType
+		recipe string
+		want   string
+	}{
+		{api.TypePRRule, "review", "review-test-repo-7"},
+		{api.TypePRRule, "merge", "merge-test-repo-7"},
+		{api.TypeIssueRule, "triage", "triage-test-repo-7"},
+		{api.TypeIssueRule, "fix", "fix-test-repo-7"},
+		{api.TypeIssueRule, "plan", "fix-test-repo-7"},
+	} {
+		if got := builtin.ResolveName(ctx, tc.typ, tc.recipe, 7); got != tc.want {
+			t.Errorf("%s %s: ResolveName = %q, want %q", tc.typ, tc.recipe, got, tc.want)
+		}
+	}
+
+	repo := NewService(ServiceConfig{Namespace: testNamespace, Repo: "test-repo"}, ServiceDeps{
+		Kube:       newFakeKubeClient(t),
+		OwnSandbox: func(r string) bool { return r == "greenfield-triage" || r == "assess-controller" },
+	})
+	if got := repo.ResolveName(ctx, api.TypeIssueRule, "greenfield-triage", 7); got != "greenfield-triage-test-repo-7" {
+		t.Errorf("a repository's own-sandbox issue recipe resolved to %q", got)
+	}
+	if got := repo.ResolveName(ctx, api.TypePRRule, "assess-controller", 9); got != "assess-controller-test-repo-9" {
+		t.Errorf("a repository's credentials: clone PR recipe resolved to %q", got)
+	}
+	if got := repo.ResolveName(ctx, api.TypeIssueRule, "validate-kind", 7); got != "fix-test-repo-7" {
+		t.Errorf("a repository's issue recipe resolved to %q, want the fix sandbox", got)
+	}
+}

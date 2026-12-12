@@ -12,12 +12,16 @@ import (
 )
 
 // EnsureRecipeSandbox creates (or reuses) the sandbox `factory recipe`
-// runs a credentials: clone recipe in on a PR: RecipeSandboxName. A PR's
-// other recipes run in its fix sandbox (EnsurePRSandbox), an issue's in
-// the issue's (EnsureFixSandbox).
-func EnsureRecipeSandbox(ctx context.Context, kubeClient *clients.KubernetesClient, namespace, repoName string, number int, recipe string, cloneURL, htmlURL, image, diskSize, storageClass, ephemeralStorage string, secrets []SecretMount, envs []EnvVar, user string) (string, error) {
+// runs a recipe of its own sandbox in on an issue or a PR
+// (recipe.Recipe.OwnSandbox): RecipeSandboxName. A PR's other recipes run
+// in its fix sandbox (EnsurePRSandbox), an issue's in the issue's
+// (EnsureFixSandbox).
+//
+// A new one is restored from the warm snapshot only when warm is set (the
+// recipe's warm:): restoreFromWarmSnapshot.
+func EnsureRecipeSandbox(ctx context.Context, kubeClient *clients.KubernetesClient, namespace, repoName string, number int, recipe string, warm bool, cloneURL, htmlURL, image, diskSize, storageClass, ephemeralStorage string, secrets []SecretMount, envs []EnvVar, user string) (string, error) {
 	name := RecipeSandboxName(repoName, number, recipe)
-	return ensureTaskSandbox(ctx, kubeClient, namespace, name, "recipe", repoName, cloneURL, htmlURL, image, diskSize, storageClass, ephemeralStorage, secrets, envs, user)
+	return ensureTaskSandbox(ctx, kubeClient, namespace, name, "recipe", warm, repoName, cloneURL, htmlURL, image, diskSize, storageClass, ephemeralStorage, secrets, envs, user)
 }
 
 // RecipeSandboxName is the sandbox of a credentials: clone recipe on a
@@ -30,7 +34,7 @@ func RecipeSandboxName(repoName string, number int, recipe string) string {
 	return fmt.Sprintf("%s-%s-%d", recipe, repoName, number)
 }
 
-func ensureTaskSandbox(ctx context.Context, kubeClient *clients.KubernetesClient, namespace, name, sandboxType, repoName, cloneURL, htmlURL, image, diskSize, storageClass, ephemeralStorage string, secrets []SecretMount, envs []EnvVar, user string) (string, error) {
+func ensureTaskSandbox(ctx context.Context, kubeClient *clients.KubernetesClient, namespace, name, sandboxType string, warm bool, repoName, cloneURL, htmlURL, image, diskSize, storageClass, ephemeralStorage string, secrets []SecretMount, envs []EnvVar, user string) (string, error) {
 
 	sb, err := kubeClient.DynamicClient.Resource(k8s.SandboxGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err == nil {
@@ -68,6 +72,8 @@ func ensureTaskSandbox(ctx context.Context, kubeClient *clients.KubernetesClient
 			Env:                   envs,
 		},
 	}
+
+	opt.Annotations = warmAnnotations(warm, opt.Annotations)
 
 	fillEnvResources(&opt.DevSandboxOptions)
 	sbObj, svc := NewAgentSandbox(opt)

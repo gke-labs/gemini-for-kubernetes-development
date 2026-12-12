@@ -64,6 +64,10 @@ type ServiceDeps struct {
 	Kube *clients.KubernetesClient
 	// GitHub is used to resolve which sandbox a pull request belongs to.
 	GitHub *githubv39.Client
+	// OwnSandbox reports whether the recipe of that name, the repository's
+	// or factory's, runs in a sandbox of its own (recipe.Recipe.OwnSandbox).
+	// Unset, a built-in's is read.
+	OwnSandbox func(recipe string) bool
 }
 
 // Service answers questions about individual sandboxes: which sandbox a task
@@ -78,6 +82,7 @@ type Service struct {
 	repo      string
 	kube      *clients.KubernetesClient
 	gh        *githubv39.Client
+	ownSbx    func(recipe string) bool
 }
 
 // NewService constructs a Service from its configuration and clients.
@@ -88,7 +93,20 @@ func NewService(cfg ServiceConfig, deps ServiceDeps) *Service {
 		repo:      cfg.Repo,
 		kube:      deps.Kube,
 		gh:        deps.GitHub,
+		ownSbx:    deps.OwnSandbox,
 	}
+}
+
+// ownSandbox reports whether the recipe runs in a sandbox of its own.
+func (s *Service) ownSandbox(recipeName string) bool {
+	if recipeName == "" {
+		return false
+	}
+	if s.ownSbx != nil {
+		return s.ownSbx(recipeName)
+	}
+	_, rec, err := recipe.Builtin(recipeName)
+	return err == nil && rec.OwnSandbox()
 }
 
 // Namespace returns the namespace the service operates on.
@@ -122,14 +140,20 @@ func (s *Service) ResolveTaskName(ctx context.Context, task *api.QueueTask) stri
 // issue/PR number executes in: the one its factory command picks, so that
 // the busy checks and locks are about the sandbox the task really uses.
 //
-// Issue tasks prefer an existing workflow sandbox and otherwise fall back
-// to the conventional per-issue name. A chore's is ResolveTaskName's. A recipe that runs in a sandbox
-// of its own (review) gets that one. Other PR tasks, all recipes, prefer
+// A recipe that runs in a sandbox of its own (recipe.Recipe.OwnSandbox:
+// review, merge, a triage), on an issue or a PR, gets that one, as
+// factory recipe makes it (EnsureRecipeSandbox). Other issue tasks prefer
+// an existing workflow sandbox and otherwise fall back to the
+// conventional per-issue name. A chore's is ResolveTaskName's. Other PR
+// tasks, all recipes, prefer
 // the PR's fix sandbox, then a sandbox created for one of the issues the
 // PR closes (which is aliased to the PR as a side effect), and finally
 // fall back to the name `factory recipe` creates: fix-<repo>-<pr>
 // (EnsurePRSandbox).
 func (s *Service) ResolveName(ctx context.Context, taskType api.TaskType, recipeName string, num int) string {
+	if (taskType == api.TypeIssueRule || taskType == api.TypePRRule) && s.ownSandbox(recipeName) {
+		return factorysandbox.RecipeSandboxName(s.repo, num, recipeName)
+	}
 	if taskType == api.TypeIssueRule {
 		wfName := fmt.Sprintf("wf-issue-%d", num)
 		if s.kube != nil {
@@ -138,14 +162,6 @@ func (s *Service) ResolveName(ctx context.Context, taskType api.TaskType, recipe
 			}
 		}
 		return fmt.Sprintf("fix-%s-%d", s.repo, num)
-	}
-
-	// A credentials: clone recipe (review) holds no credentials, so it
-	// shares no sandbox with the PR's other tasks: one of its own, named
-	// after it, as factory recipe makes it (EnsureRecipeSandbox). A
-	// repository's recipe is not read here, and goes by the PR's.
-	if _, rec, err := recipe.Builtin(recipeName); err == nil && rec.Credentials == recipe.CredentialsClone {
-		return factorysandbox.RecipeSandboxName(s.repo, num, recipeName)
 	}
 
 	prURL := fmt.Sprintf("https://github.com/%s/%s/pull/%d", s.owner, s.repo, num)

@@ -64,7 +64,7 @@ func prClients(t *testing.T, ns string, objs ...*unstructured.Unstructured) *cli
 // ensurePR is the sandbox a PR's recipes run in (EnsurePRSandbox).
 func ensurePR(t *testing.T, kc *clients.KubernetesClient, ns string) (string, error) {
 	t.Helper()
-	return sandbox.EnsurePRSandbox(context.Background(), kc, ns, "open-rl", 270,
+	return sandbox.EnsurePRSandbox(context.Background(), kc, ns, "open-rl", 270, false,
 		"https://github.com/gke-labs/open-rl.git",
 		"https://github.com/gke-labs/open-rl/pull/270", "chore(deps): batch open dependabot PRs",
 		"img:latest", "10Gi", "", "10Gi", nil, nil, "barney-s")

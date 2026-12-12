@@ -239,8 +239,9 @@ func (w *Watcher) initComponents() {
 		Owner:     w.Repo.Owner,
 		Repo:      w.Repo.Repo,
 	}, sandbox.ServiceDeps{
-		Kube:   w.kubeClient,
-		GitHub: w.ghClient,
+		Kube:       w.kubeClient,
+		GitHub:     w.ghClient,
+		OwnSandbox: func(recipe string) bool { return w.recipeFacts(recipe).OwnSandbox },
 	})
 	w.dispatcher = w.newDispatcher(w.newCLIRunner())
 	w.fanouts = w.newFanoutController()
@@ -314,12 +315,15 @@ func (w *Watcher) newRulesControl() *rules.Control {
 	return c
 }
 
-// RecipeFacts are what the watch reads of a recipe: who it runs as, and
-// the key of the one comment its result is written as (its
-// task-output.comment.key; "" for none).
+// RecipeFacts are what the watch reads of a recipe: who it runs as, the
+// key of the one comment its result is written as (its
+// task-output.comment.key; "" for none), and whether it runs in a sandbox
+// of its own (recipe.Recipe.OwnSandbox) - what the dispatcher's busy
+// checks and locks are about.
 type RecipeFacts struct {
 	As         string
 	CommentKey string
+	OwnSandbox bool
 }
 
 // loadRepoRecipes reads the repository's recipes (RepoRecipes); none,

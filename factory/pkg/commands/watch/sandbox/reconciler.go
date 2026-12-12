@@ -585,12 +585,20 @@ func (r *Reconciler) cleanupClosedIssueSandboxes(ctx context.Context, items []un
 		if collected[name] {
 			continue // an earlier pass of this sweep deleted it
 		}
+		// An issue's fix sandbox carries the issue's side effects on
+		// collection; a sandbox a recipe ran in for the issue (a triage's,
+		// own-sandbox: true) is known by the issue its htmlURL names, and is
+		// only harvested and deleted.
 		num, ok := issueNumberFromSandboxName(name)
+		light := false
 		if !ok {
-			continue
+			if num, ok = recipeIssueFromSandbox(item, r.sandboxes.owner, r.sandboxes.repo); !ok {
+				continue
+			}
+			light = true
 		}
 		// A PR's fix sandbox goes with the PR.
-		if _, isPR := prNumberFromSandbox(item, r.sandboxes.repo); isPR {
+		if _, isPR := prNumberFromSandbox(item, r.sandboxes.repo); isPR && !light {
 			continue
 		}
 
@@ -603,7 +611,7 @@ func (r *Reconciler) cleanupClosedIssueSandboxes(ctx context.Context, items []un
 		}
 
 		operation := fmt.Sprintf("collection of closed issue #%d", num)
-		if r.collect(name, operation, func() bool { return r.deleteClosedIssueSandbox(ctx, item, name, num) }) {
+		if r.collect(name, operation, func() bool { return r.deleteClosedIssueSandbox(ctx, item, name, num, light) }) {
 			collected[name] = true
 		}
 	}
@@ -612,8 +620,11 @@ func (r *Reconciler) cleanupClosedIssueSandboxes(ctx context.Context, items []un
 // deleteClosedIssueSandbox confirms against GitHub that an issue really is
 // closed and, if so, harvests its usage data and deletes the sandbox. It
 // reports whether the sandbox was deleted, and must be called while holding the
-// sandbox's collection lease.
-func (r *Reconciler) deleteClosedIssueSandbox(ctx context.Context, item *unstructured.Unstructured, name string, num int) bool {
+// sandbox's collection lease. light is a sandbox a recipe ran in for the
+// issue (recipeIssueFromSandbox): it is harvested and deleted, without the
+// issue's side effects (its linked workflows nudged, its subject and its
+// PR's recorded), which its fix sandbox carries.
+func (r *Reconciler) deleteClosedIssueSandbox(ctx context.Context, item *unstructured.Unstructured, name string, num int, light bool) bool {
 	gh := r.sandboxes.gh
 	if gh == nil {
 		return false
@@ -625,6 +636,21 @@ func (r *Reconciler) deleteClosedIssueSandbox(ctx context.Context, item *unstruc
 	}
 	if issue.GetState() != "closed" {
 		return false
+	}
+	if light {
+		klog.Infof("Issue #%d is closed. Deleting sandbox '%s', which a recipe ran in for it...", num, name)
+		if r.cfg.DryRun {
+			fmt.Printf("[DRYRUN] Would delete sandbox '%s' for closed issue #%d\n", name, num)
+			return false
+		}
+		meta := common.SandboxUsageMeta(item, r.repoSlug())
+		meta.Issue = num
+		usagereport.HarvestSandbox(ctx, r.sandboxes.namespace, name, meta)
+		if err := r.sandboxes.Delete(ctx, name); err != nil {
+			klog.Errorf("Failed to delete sandbox '%s' for closed issue #%d: %v", name, num, err)
+			return false
+		}
+		return true
 	}
 
 	// Before the delete, and in a dry run too: the nudge is independent of
@@ -872,8 +898,29 @@ func recipePRFromSandbox(item *unstructured.Unstructured, owner, repo string) (i
 	if _, issue := issueNumberFromSandboxName(name); issue {
 		return 0, false
 	}
+	return recipeItemNumber(item, owner, repo, "pull")
+}
+
+// recipeIssueFromSandbox is the issue a recipe's sandbox was made for (an
+// issue recipe of its own sandbox: a triage's), as recipePRFromSandbox
+// finds a PR's: its htmlURL, https://github.com/<owner>/<repo>/issues/<N>.
+// Only a recipe sandbox, and not one named as an issue's fix sandbox.
+func recipeIssueFromSandbox(item *unstructured.Unstructured, owner, repo string) (int, bool) {
+	name := item.GetName()
+	if owner == "" || repo == "" || strings.HasPrefix(name, "overseer-") || item.GetLabels()[factorysandbox.LabelType] != "recipe" {
+		return 0, false
+	}
+	if _, issue := issueNumberFromSandboxName(name); issue {
+		return 0, false
+	}
+	return recipeItemNumber(item, owner, repo, "issues")
+}
+
+// recipeItemNumber is the number a sandbox's htmlURL names under
+// https://github.com/<owner>/<repo>/<kind>/.
+func recipeItemNumber(item *unstructured.Unstructured, owner, repo, kind string) (int, bool) {
 	u := strings.TrimSuffix(item.GetAnnotations()["htmlURL"], "/")
-	prefix := "https://github.com/" + owner + "/" + repo + "/pull/"
+	prefix := "https://github.com/" + owner + "/" + repo + "/" + kind + "/"
 	if len(u) <= len(prefix) || !strings.EqualFold(u[:len(prefix)], prefix) {
 		return 0, false
 	}
