@@ -728,9 +728,9 @@ func (r *Reconciler) evictStaleSandbox(ctx context.Context, item *unstructured.U
 	return true
 }
 
-// preSuspendHarvestTimeout bounds the harvest before a suspension: the pod
-// is up, so it is quick, unless the pod is not ready, which it must not
-// wait out.
+// preSuspendHarvestTimeout bounds the harvest before a suspension. It runs
+// only on a sandbox with a ready pod, so it is quick; the bound is for a
+// pod that stops answering mid-harvest.
 const preSuspendHarvestTimeout = 3 * time.Minute
 
 // suspendIdleSandboxes scales idle sandboxes down to zero replicas, skipping
@@ -760,7 +760,14 @@ func (r *Reconciler) suspendIdleSandboxes(ctx context.Context, items []unstructu
 			suspended, err := factorysandbox.SuspendSandboxIfIdle(ctx, r.sandboxes.kube, r.sandboxes.namespace, item, r.cfg.IdleTimeout, r.cfg.DryRun,
 				func(ctx context.Context) {
 					// Its pod is up now: harvesting later, before a delete,
-					// would have to wake it.
+					// would have to wake it. A pod not ready (still
+					// scheduling on a full cluster) is not waited for: the
+					// harvest would stall the sweep for its whole timeout,
+					// and one that never ran a task has nothing to harvest.
+					if !k8s.HasReadyPod(ctx, r.sandboxes.kube, r.sandboxes.namespace, name) {
+						klog.V(2).Infof("Sandbox '%s' has no ready pod; suspending it without a harvest", name)
+						return
+					}
 					ctx, cancel := context.WithTimeout(ctx, preSuspendHarvestTimeout)
 					defer cancel()
 					usagereport.HarvestSandbox(ctx, r.sandboxes.namespace, name, common.SandboxUsageMeta(item, r.repoSlug()))

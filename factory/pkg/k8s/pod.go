@@ -179,3 +179,19 @@ func unstructuredInt(obj map[string]interface{}, fields ...string) (int64, bool,
 	}
 	return 0, false, fmt.Errorf("%s is not a number", strings.Join(fields, "."))
 }
+
+// HasReadyPod reports whether the sandbox has a ready pod now, without
+// waking it or waiting for one: a pass that would only use a pod already
+// up (a harvest before suspending) asks this rather than SandboxPod, which
+// waits out a pod still scheduling.
+func HasReadyPod(ctx context.Context, kube *clients.KubernetesClient, namespace, sandboxName string) bool {
+	if kube == nil || kube.Clientset == nil {
+		return false
+	}
+	pods, err := kube.Clientset.CoreV1().Pods(namespace).List(ctx, v1.ListOptions{LabelSelector: "sandbox=" + sandboxName})
+	if err != nil {
+		return false
+	}
+	name, _, _ := readyPod(pods.Items)
+	return name != ""
+}
