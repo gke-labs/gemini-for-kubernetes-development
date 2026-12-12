@@ -145,3 +145,73 @@ func TestRecordExceededModelsAcknowledgesPendingModels(t *testing.T) {
 		t.Fatalf("expected empty model string when no quota exceeded, got %s", got)
 	}
 }
+
+// A recipe's run step that prints a Google API's quota error - a PR's failing
+// checks, say, quoting "429 ... requests per day" from the service under test
+// - is not the engine out of quota: the task is not killed, and no key is
+// marked exhausted. (KCC #17440's file-validate-bug was killed this way 13s
+// into every run for a day.) The same text from an ask step is the engine's.
+func TestQuotaWatchReadsOnlyAskSteps(t *testing.T) {
+	isolateQuotaFile(t)
+	quoted := "Error 429: Quota exceeded for quota metric 'CMEK config write requests' and limit 'CMEK config write requests per day' of service 'discoveryengine.googleapis.com'\n"
+	log := "::step 1:clone (uses)\nRunning cloneRepo...\n" +
+		"::step 3:run (run)\n# Failing checks\n" + quoted +
+		"::step 4:ask (ask)\nThinking about the failures...\n"
+
+	q := NewQuotaWatch(map[string]string{})
+	// In chunks that split lines, as a log is read while it grows.
+	for i := 0; i < len(log); i += 17 {
+		end := min(i+17, len(log))
+		if err := q.Poll([]byte(log[i:end])); err != nil {
+			t.Fatalf("a run step's output killed the task: %v", err)
+		}
+	}
+	if err := q.Final(nil, false); err != nil {
+		t.Fatalf("a run step's output failed the task at its end: %v", err)
+	}
+
+	engine := NewQuotaWatch(map[string]string{})
+	_ = engine.Poll([]byte("::step 1:run (run)\nok\n::step 2:ask (ask)\n"))
+	err := engine.Poll([]byte("Engine error: Quota exceeded for quota metric 'Generate requests per day'\n"))
+	if err == nil {
+		err = engine.Final(nil, true)
+	}
+	if err == nil {
+		t.Errorf("an ask step's quota error was not taken for the engine's")
+	}
+}
+
+// A log with no step headers - a task that is not a recipe's - is read
+// whole, as before.
+func TestQuotaWatchReadsALogWithoutStepsWhole(t *testing.T) {
+	isolateQuotaFile(t)
+	q := NewQuotaWatch(map[string]string{})
+	err := q.Poll([]byte("Trying model: gemini-2.5-pro\nError: Quota exceeded for quota metric 'Generate requests per day'\n"))
+	if err == nil {
+		err = q.Final(nil, true)
+	}
+	if err == nil {
+		t.Errorf("a quota error in a log without steps was missed")
+	}
+}
+
+func TestStepFilterKeepsAskLinesAcrossChunks(t *testing.T) {
+	var f stepFilter
+	var got []byte
+	for _, c := range []string{"pre\n::step 1:x (ru", "n)\nrun out", "put\n::step 2:y (ask)\nengine ", "line\n::step 3:z (uses)\nclone\n", "::step 4:w (ask)\ntail"} {
+		got = append(got, f.filter([]byte(c), false)...)
+	}
+	got = append(got, f.filter(nil, true)...)
+	if want := "pre\nengine line\ntail"; string(got) != want {
+		t.Errorf("filtered %q, want %q", got, want)
+	}
+}
+
+// isolateQuotaFile points the quota-exceeded list at a test directory.
+func isolateQuotaFile(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("FACTORY_CONFIG", dir+"/.factory.cfg")
+	t.Setenv("HOME", dir)
+}
