@@ -259,6 +259,14 @@ func (s *Service) IsTaskRunning(ctx context.Context, name string) (bool, error) 
 		return false, err
 	}
 
+	// Scaled to zero, it has no pod to run a task in. Asking its task
+	// server would wake it and wait out the new pod (minutes on a full
+	// cluster), and the dispatch loop asks this inline: one suspended
+	// sandbox held every other start for 5.5m (2026-12-12).
+	if isSuspended(unstructObj) {
+		return false, nil
+	}
+
 	annotations := unstructObj.GetAnnotations()
 	if annotations == nil {
 		return true, nil
