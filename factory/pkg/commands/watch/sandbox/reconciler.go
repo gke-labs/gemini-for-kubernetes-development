@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -37,6 +38,14 @@ const (
 	DefaultGCInterval = 5 * time.Minute
 	// DefaultEvictionAge is how long an idle sandbox is kept before it is evicted.
 	DefaultEvictionAge = 7 * 24 * time.Hour
+	// DefaultGitHubBudget bounds a sweep's closed-entity passes, which ask
+	// GitHub about sandboxes one at a time: past it, their requests are
+	// cancelled and the sweep goes on to eviction and suspension, which ask
+	// only the cluster. A request that never returned held a sweep, and with
+	// it every idle suspension and eviction, for over an hour.
+	DefaultGitHubBudget = 10 * time.Minute
+	// listTimeout bounds a sweep's listing of the sandboxes.
+	listTimeout = 2 * time.Minute
 
 	// gcLeaseHolder is the lease owner the reconciler records while it is
 	// collecting a sandbox, in the same namespace of names the dispatcher uses
@@ -103,6 +112,9 @@ type Config struct {
 	TrustedLogins []string
 	// ReviewerLogins are the accounts configured in the reviewer role.
 	ReviewerLogins []string
+	// GitHubBudget bounds a sweep's closed-entity passes (DefaultGitHubBudget
+	// when zero).
+	GitHubBudget time.Duration
 }
 
 // Deps holds the collaborators of a Reconciler.
@@ -147,6 +159,9 @@ type Reconciler struct {
 	paused    func() bool
 	linked    LinkedWork
 	whyClosed WhyClosed
+	// onReconcile, when set (in tests), is called at the start of each
+	// ReconcileOnce.
+	onReconcile func()
 }
 
 // New constructs a Reconciler from its configuration and dependencies.
@@ -156,6 +171,9 @@ func New(cfg Config, deps Deps) *Reconciler {
 	}
 	if cfg.GCInterval <= 0 {
 		cfg.GCInterval = DefaultGCInterval
+	}
+	if cfg.GitHubBudget <= 0 {
+		cfg.GitHubBudget = DefaultGitHubBudget
 	}
 	return &Reconciler{
 		cfg:       cfg,
@@ -173,26 +191,41 @@ func New(cfg Config, deps Deps) *Reconciler {
 //
 // Both cycles run once at startup so that a restart reclaims what it can
 // without waiting out a full interval, and then on their own tickers.
+//
+// Each cycle has its own goroutine: a garbage collection sweep can take
+// minutes (it asks GitHub about sandboxes one at a time), and must not hold
+// up the state reconcile, which clears failed pods and the state of finished
+// tasks. Sweeps do not overlap: one still running when its ticker fires is
+// not joined by another.
 func (r *Reconciler) Run(ctx context.Context) error {
+	gcDone := make(chan struct{})
+	go func() {
+		defer close(gcDone)
+		gcTicker := time.NewTicker(r.cfg.GCInterval)
+		defer gcTicker.Stop()
+		r.CollectGarbage(ctx)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-gcTicker.C:
+				r.CollectGarbage(ctx)
+			}
+		}
+	}()
+
 	ticker := time.NewTicker(r.cfg.Interval)
 	defer ticker.Stop()
-
-	gcTicker := time.NewTicker(r.cfg.GCInterval)
-	defer gcTicker.Stop()
-
 	r.ReconcileOnce(ctx)
-	r.CollectGarbage(ctx)
-
 	for {
 		select {
 		case <-ctx.Done():
 			// Cancellation is how this subcontroller is asked to stop, so it is
 			// not an error worth propagating to the caller.
+			<-gcDone
 			return nil
 		case <-ticker.C:
 			r.ReconcileOnce(ctx)
-		case <-gcTicker.C:
-			r.CollectGarbage(ctx)
 		}
 	}
 }
@@ -207,6 +240,9 @@ func (r *Reconciler) Run(ctx context.Context) error {
 func (r *Reconciler) ReconcileOnce(ctx context.Context) {
 	if r.sandboxes == nil || r.sandboxes.kube == nil {
 		return
+	}
+	if r.onReconcile != nil {
+		r.onReconcile()
 	}
 
 	r.deleteFailedPods(ctx)
@@ -225,9 +261,12 @@ func (r *Reconciler) CollectGarbage(ctx context.Context) {
 		return
 	}
 
+	start := time.Now()
 	// One listing serves the whole sweep. The passes below only ever delete or
 	// suspend, so a sandbox created after this point is simply handled next time.
-	items, err := r.sandboxes.List(ctx)
+	listCtx, cancelList := context.WithTimeout(ctx, listTimeout)
+	items, err := r.sandboxes.List(listCtx)
+	cancelList()
 	if err != nil {
 		klog.Errorf("Failed to list sandboxes for garbage collection: %v", err)
 		return
@@ -242,26 +281,39 @@ func (r *Reconciler) CollectGarbage(ctx context.Context) {
 	// scan that populates each cache rather than issuing that storm on a cold
 	// start. The two caches are filled by different scans, so they gate
 	// separately: an issue scan must not be blocked behind a PR scan.
+	// The closed-entity passes ask GitHub, so they run under a budget: past it
+	// their requests are cancelled, and the cluster-only passes below run all
+	// the same. What they did not reach, the next sweep does.
+	ghCtx, cancelGH := context.WithTimeout(ctx, r.cfg.GitHubBudget)
 	if r.entities == nil || r.entities.HasOpenPRs() {
-		r.cleanupClosedPRSandboxes(ctx, items, collected)
+		r.cleanupClosedPRSandboxes(ghCtx, items, collected)
 	} else {
 		klog.V(2).Infof("Skipping closed PR sandbox collection until the open pull request cache is populated.")
 	}
 	if r.whyClosed != nil {
-		r.whyClosed.Poll(ctx)
+		r.whyClosed.Poll(ghCtx)
 	}
 	if r.entities == nil || r.entities.HasOpenIssues() {
-		r.cleanupClosedIssueSandboxes(ctx, items, collected)
+		r.cleanupClosedIssueSandboxes(ghCtx, items, collected)
 	} else {
 		klog.V(2).Infof("Skipping closed issue sandbox collection until the open issue cache is populated.")
 	}
+	closedPasses := time.Since(start)
+	overBudget := errors.Is(ghCtx.Err(), context.DeadlineExceeded)
+	cancelGH()
+	if overBudget {
+		klog.Warningf("Sandbox garbage collection: the closed-entity passes did not finish within %s; going on to eviction and suspension, and the next sweep carries on.", r.cfg.GitHubBudget)
+	}
+	reclaimed := len(collected)
 
 	// Eviction and suspension decide purely on cluster state, so they need no
 	// cache and stay useful even in modes where no scanner ever runs.
 	if err := r.cleanupStaleIdleSandboxes(ctx, items, collected); err != nil {
 		klog.Errorf("Failed to clean up stale idle sandboxes: %v", err)
 	}
-	r.suspendIdleSandboxes(ctx, items, collected)
+	suspended := r.suspendIdleSandboxes(ctx, items, collected)
+	klog.Infof("Sandbox garbage collection: %d sandboxes listed; %d collected for closed issues or PRs (in %s), %d evicted, %d suspended; %s in all.",
+		len(items), reclaimed, closedPasses.Round(time.Second), len(collected)-reclaimed, suspended, time.Since(start).Round(time.Second))
 }
 
 // sandboxPodLabelKeys are the label keys that can carry the sandbox name on a
@@ -656,14 +708,15 @@ const preSuspendHarvestTimeout = 3 * time.Minute
 // Each sandbox is handled on its own so that it can be bracketed by the same
 // lease the other passes take, which means a sandbox is only ever held for as
 // long as its own suspension takes.
-func (r *Reconciler) suspendIdleSandboxes(ctx context.Context, items []unstructured.Unstructured, collected map[string]bool) {
+func (r *Reconciler) suspendIdleSandboxes(ctx context.Context, items []unstructured.Unstructured, collected map[string]bool) int {
 	if r.cfg.IdleTimeout <= 0 {
-		return
+		return 0
 	}
 
+	n := 0
 	for i := range items {
 		if ctx.Err() != nil {
-			return
+			return n
 		}
 
 		item := &items[i]
@@ -672,7 +725,7 @@ func (r *Reconciler) suspendIdleSandboxes(ctx context.Context, items []unstructu
 			continue
 		}
 
-		r.collect(name, "suspension", func() bool {
+		if r.collect(name, "suspension", func() bool {
 			suspended, err := factorysandbox.SuspendSandboxIfIdle(ctx, r.sandboxes.kube, r.sandboxes.namespace, item, r.cfg.IdleTimeout, r.cfg.DryRun,
 				func(ctx context.Context) {
 					// Its pod is up now: harvesting later, before a delete,
@@ -685,8 +738,11 @@ func (r *Reconciler) suspendIdleSandboxes(ctx context.Context, items []unstructu
 				klog.Errorf("Failed to suspend idle sandbox '%s': %v", name, err)
 			}
 			return suspended
-		})
+		}) {
+			n++
+		}
 	}
+	return n
 }
 
 // repoSlug returns the "owner/repo" identifier of the watched repository.

@@ -1804,3 +1804,86 @@ func TestClosedIssueSandboxRecordsItsPROutcome(t *testing.T) {
 		})
 	}
 }
+
+// A GitHub request that never returns does not hold the sweep: past its
+// budget the closed-entity passes are cancelled, and idle sandboxes are still
+// suspended. One such request held KCC's sweeps, and every suspension and
+// eviction with them, for over an hour while idle pods filled the cluster.
+func TestCollectGarbageSuspendsDespiteAHungGitHub(t *testing.T) {
+	hung := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done() // never answers
+	}))
+	t.Cleanup(hung.Close)
+	gh := githubv39.NewClient(nil)
+	gh.BaseURL, _ = url.Parse(hung.URL + "/")
+
+	r := New(Config{IdleTimeout: time.Hour, GitHubBudget: 200 * time.Millisecond}, Deps{
+		Sandboxes: NewService(ServiceConfig{Namespace: testNamespace, Owner: "test-owner", Repo: "test-repo"}, ServiceDeps{
+			Kube: newFakeKubeClient(t,
+				newSandbox("factory-pr-7", map[string]interface{}{annotationLastTaskState: "Completed"}), // asks the hung GitHub
+				idleSandbox("factory-pr-8"),
+			),
+			GitHub: gh,
+		}),
+		Locks:    concurrency.NewSandboxLockRegistry(),
+		Entities: &stubEntityState{prsPopulated: true, issuesPopulated: true, openPRs: map[int]bool{8: true}},
+	})
+
+	done := make(chan struct{})
+	go func() { r.CollectGarbage(context.Background()); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the sweep did not finish: a hung GitHub request held it past its budget")
+	}
+	if got := replicas(t, r, "factory-pr-8"); got != 0 {
+		t.Errorf("expected the idle sandbox to be suspended despite the hung GitHub, got %d replicas", got)
+	}
+	if !sandboxExists(t, r, "factory-pr-7") {
+		t.Errorf("a sandbox whose PR could not be confirmed closed was deleted")
+	}
+}
+
+// A slow sweep does not hold up the state reconcile: Run keeps reconciling
+// while a sweep is stuck, and returns once cancelled.
+func TestRunReconcilesWhileASweepIsStuck(t *testing.T) {
+	release := make(chan struct{})
+	hung := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() { close(release); hung.Close() })
+	gh := githubv39.NewClient(nil)
+	gh.BaseURL, _ = url.Parse(hung.URL + "/")
+
+	kube := newFakeKubeClient(t, newSandbox("factory-pr-7", map[string]interface{}{annotationLastTaskState: "Completed"}))
+	r := New(Config{Interval: 20 * time.Millisecond, GCInterval: time.Hour, GitHubBudget: time.Hour}, Deps{
+		Sandboxes: NewService(ServiceConfig{Namespace: testNamespace, Owner: "test-owner", Repo: "test-repo"}, ServiceDeps{Kube: kube, GitHub: gh}),
+		Locks:     concurrency.NewSandboxLockRegistry(),
+		Entities:  warmCache(),
+	})
+	var reconciles atomic.Int32
+	r.onReconcile = func() { reconciles.Add(1) }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for reconciles.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := reconciles.Load(); n < 3 {
+		t.Errorf("the state reconcile ran %d times while a sweep was stuck, want it to keep running", n)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Run returned %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return once cancelled")
+	}
+}
