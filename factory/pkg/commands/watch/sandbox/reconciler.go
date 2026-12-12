@@ -582,6 +582,9 @@ func (r *Reconciler) cleanupClosedIssueSandboxes(ctx context.Context, items []un
 
 		item := &items[i]
 		name := item.GetName()
+		if collected[name] {
+			continue // an earlier pass of this sweep deleted it
+		}
 		num, ok := issueNumberFromSandboxName(name)
 		if !ok {
 			continue
@@ -845,10 +848,21 @@ func prNumberFromSandbox(item *unstructured.Unstructured, repo string) (int, boo
 // owner/repo (https://github.com/<owner>/<repo>/pull/<N>). Every recipe
 // sandbox records its item there (recipe_sandbox.go), whatever its name, so
 // this finds the sandboxes of recipes prNumberFromSandbox does not know by
-// name - merge, assess-*, file-validate-bug, a repository's own. The overseer's
-// sandbox, and one whose htmlURL is an issue or the repository, are not.
+// name - merge, assess-*, file-validate-bug, a repository's own.
+//
+// Only a recipe sandbox (type=recipe, as EnsureRecipeSandbox labels it): an
+// issue's fix sandbox (type=fix) aliased to its PR (AliasSandboxToPR) has the
+// PR's htmlURL too, but goes with its issue (cleanupClosedIssueSandboxes) -
+// it may outlive a PR closed unmerged, and its collection reports the issue.
+// A sandbox named as an issue's is left to that pass even if relabelled. The
+// overseer's sandbox, and one whose htmlURL is an issue or the repository, are
+// not a PR's either.
 func recipePRFromSandbox(item *unstructured.Unstructured, owner, repo string) (int, bool) {
-	if owner == "" || repo == "" || strings.HasPrefix(item.GetName(), "overseer-") {
+	name := item.GetName()
+	if owner == "" || repo == "" || strings.HasPrefix(name, "overseer-") || item.GetLabels()[factorysandbox.LabelType] != "recipe" {
+		return 0, false
+	}
+	if _, issue := issueNumberFromSandboxName(name); issue {
 		return 0, false
 	}
 	u := strings.TrimSuffix(item.GetAnnotations()["htmlURL"], "/")

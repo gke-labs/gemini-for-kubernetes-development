@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	factorysandbox "github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/sandbox"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1888,6 +1889,14 @@ func TestRunReconcilesWhileASweepIsStuck(t *testing.T) {
 	}
 }
 
+// recipeSandbox is a sandbox EnsureRecipeSandbox would make: labelled
+// type=recipe, with the annotations given.
+func recipeSandbox(name string, annotations map[string]interface{}) *unstructured.Unstructured {
+	sb := newSandbox(name, annotations)
+	sb.SetLabels(map[string]string{factorysandbox.LabelType: "recipe"})
+	return sb
+}
+
 // A sandbox a recipe ran in for a pull request - merge, an assessment, a
 // repository's own recipe - is known by the PR its htmlURL names, whatever its
 // name, and deleted once the PR is closed: these were left to the 7-day
@@ -1905,12 +1914,12 @@ func TestCollectGarbageDeletesRecipeSandboxesOfClosedPRs(t *testing.T) {
 	r := New(Config{}, Deps{
 		Sandboxes: NewService(ServiceConfig{Namespace: testNamespace, Owner: "test-owner", Repo: "test-repo"}, ServiceDeps{
 			Kube: newFakeKubeClient(t,
-				newSandbox("merge-test-repo-7", pr(7)),
-				newSandbox("assess-controller-test-repo-7", pr(7)),
-				newSandbox("file-validate-bug-test-repo-9", pr(9)),
-				newSandbox("plan-test-repo-5", issue),
-				newSandbox("merge-else-8", other),
-				newSandbox("overseer-test", pr(7)),
+				recipeSandbox("merge-test-repo-7", pr(7)),
+				recipeSandbox("assess-controller-test-repo-7", pr(7)),
+				recipeSandbox("file-validate-bug-test-repo-9", pr(9)),
+				recipeSandbox("plan-test-repo-5", issue),
+				recipeSandbox("merge-else-8", other),
+				recipeSandbox("overseer-test", pr(7)),
 			),
 			GitHub: newClosedEntityGitHub(t),
 		}),
@@ -1926,7 +1935,7 @@ func TestCollectGarbageDeletesRecipeSandboxesOfClosedPRs(t *testing.T) {
 			t.Errorf("expected %s, a recipe sandbox of a closed PR, to be deleted", gone)
 		}
 	}
-	for _, kept := range []string{"merge-else-8", "overseer-test"} {
+	for _, kept := range []string{"plan-test-repo-5", "merge-else-8", "overseer-test"} {
 		if !sandboxExists(t, r, kept) {
 			t.Errorf("expected %s to be kept", kept)
 		}
@@ -1940,7 +1949,7 @@ func TestCollectGarbageDeletesRecipeSandboxesOfClosedPRs(t *testing.T) {
 func TestCollectGarbageKeepsRecipeSandboxesOfOpenPRs(t *testing.T) {
 	r := New(Config{}, Deps{
 		Sandboxes: NewService(ServiceConfig{Namespace: testNamespace, Owner: "test-owner", Repo: "test-repo"}, ServiceDeps{
-			Kube: newFakeKubeClient(t, newSandbox("merge-test-repo-7", map[string]interface{}{
+			Kube: newFakeKubeClient(t, recipeSandbox("merge-test-repo-7", map[string]interface{}{
 				annotationLastTaskState: "Completed", "htmlURL": "https://github.com/test-owner/test-repo/pull/7"})),
 			GitHub: newClosedEntityGitHub(t),
 		}),
@@ -1952,6 +1961,42 @@ func TestCollectGarbageKeepsRecipeSandboxesOfOpenPRs(t *testing.T) {
 
 	if !sandboxExists(t, r, "merge-test-repo-7") {
 		t.Errorf("expected the recipe sandbox of open PR #7 to be kept")
+	}
+}
+
+// An issue's fix sandbox aliased to its PR (AliasSandboxToPR: type=fix, the
+// PR's htmlURL) is not a recipe sandbox of the PR: while its issue is open it
+// stays, though the PR is closed.
+func TestCollectGarbageKeepsAnIssueSandboxAliasedToAClosedPR(t *testing.T) {
+	aliased := newSandbox("fix-test-repo-42", map[string]interface{}{
+		annotationLastTaskState: "Completed", "htmlURL": "https://github.com/test-owner/test-repo/pull/7"})
+	aliased.SetLabels(map[string]string{factorysandbox.LabelType: "fix", labelPR: "7"})
+	// PR #7 closed (unmerged), issue #42 still open.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		state := "closed"
+		if strings.HasSuffix(r.URL.Path, "/issues/42") {
+			state = "open"
+		}
+		num, _ := strconv.Atoi(path.Base(r.URL.Path))
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"number": num, "state": state})
+	}))
+	t.Cleanup(server.Close)
+	gh := githubv39.NewClient(nil)
+	gh.BaseURL, _ = url.Parse(server.URL + "/")
+	r := New(Config{}, Deps{
+		Sandboxes: NewService(ServiceConfig{Namespace: testNamespace, Owner: "test-owner", Repo: "test-repo"}, ServiceDeps{
+			Kube:   newFakeKubeClient(t, aliased),
+			GitHub: gh,
+		}),
+		Locks:    concurrency.NewSandboxLockRegistry(),
+		Entities: &stubEntityState{prsPopulated: true, issuesPopulated: true, openIssues: map[int]bool{42: true}},
+	})
+
+	r.CollectGarbage(context.Background())
+
+	if !sandboxExists(t, r, "fix-test-repo-42") {
+		t.Errorf("an open issue's fix sandbox, aliased to a closed PR, was deleted as the PR's")
 	}
 }
 
@@ -1967,11 +2012,26 @@ func TestRecipePRFromSandbox(t *testing.T) {
 		{"x", "https://github.com/test-owner/test-repo", 0},
 		{"x", "", 0},
 		{"overseer-kcc", "https://github.com/test-owner/test-repo/pull/7", 0},
+		{"fix-test-repo-9", "https://github.com/test-owner/test-repo/pull/7", 0}, // named as an issue's
 	} {
-		item := newSandbox(tc.name, map[string]interface{}{"htmlURL": tc.url})
+		item := recipeSandbox(tc.name, map[string]interface{}{"htmlURL": tc.url})
 		got, ok := recipePRFromSandbox(item, "test-owner", "test-repo")
 		if (tc.want == 0 && ok) || (tc.want != 0 && (!ok || got != tc.want)) {
 			t.Errorf("recipePRFromSandbox(%s, %q) = %d, %v; want %d", tc.name, tc.url, got, ok, tc.want)
+		}
+	}
+}
+
+// Only a recipe sandbox: an issue's fix sandbox with its PR's htmlURL, or one
+// with no type, is not.
+func TestRecipePRFromSandboxNeedsTheRecipeType(t *testing.T) {
+	for _, typ := range []string{"fix", "agent", ""} {
+		item := newSandbox("merge-test-repo-7", map[string]interface{}{"htmlURL": "https://github.com/test-owner/test-repo/pull/7"})
+		if typ != "" {
+			item.SetLabels(map[string]string{factorysandbox.LabelType: typ})
+		}
+		if n, ok := recipePRFromSandbox(item, "test-owner", "test-repo"); ok {
+			t.Errorf("type %q: recipePRFromSandbox = %d, want none", typ, n)
 		}
 	}
 }
