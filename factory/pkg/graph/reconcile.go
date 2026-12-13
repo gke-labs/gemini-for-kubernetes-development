@@ -101,15 +101,16 @@ type Child struct {
 	Linked    bool
 	Labels    []string
 	Assignees []string
-	// MergedBotPR is a bot-authored PR referencing the open child that has
-	// merged, 0 for none: the child is done all the same.
+	// MergedBotPR is a bot-authored PR that fixes the open child ("Fixes
+	// #n") and has merged, 0 for none: the child is done all the same. A
+	// PR that only mentions the child is not its.
 	MergedBotPR int
 	// GroupPR is, in a grouped graph, the open bot PR that fixes the open
 	// child of a step another continues (Spec.GroupNext); nil for none, or
 	// when not read.
 	GroupPR *GroupPR
-	// MergedPR is, for a closed child, the newest bot PR referencing it
-	// that merged; read only when a step after it requires labels
+	// MergedPR is, for a closed child, the newest bot PR fixing it ("Fixes
+	// #n") that merged; read only when a step after it requires labels
 	// (Step.Requires), 0 otherwise. MergedPRLabels are its labels - or, for
 	// an open child, MergedBotPR's. See WorkPR.
 	MergedPR       int
