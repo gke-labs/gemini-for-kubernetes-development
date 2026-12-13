@@ -118,6 +118,7 @@ func (s *Server) RegisterRoutes(router *gin.Engine) {
 		{
 			overseer.GET("/:name", s.getOverseer)
 			overseer.GET("/:name/work", s.getOverseerWork)
+			overseer.GET("/:name/workers-graph", s.getOverseerWorkersGraph)
 			overseer.GET("/:name/logs", s.getOverseerLogs)
 			overseer.GET("/:name/queue", s.getOverseerQueue)
 			overseer.GET("/:name/status", s.getOverseerStatus)

@@ -257,7 +257,7 @@ func (w *Watcher) init(ctx context.Context) error {
 		if err := w.queueMgr.EnsureDirs(); err != nil {
 			return err
 		}
-		go startQueueHTTPServer(ctx, w.queueMgr, ":13338", w.rulesSummary)
+		go startQueueHTTPServer(ctx, w.queueMgr, w.dispatcher, ":13338", w.rulesSummary)
 	}
 	go logGitHubUsage(ctx, githubUsageEvery)
 

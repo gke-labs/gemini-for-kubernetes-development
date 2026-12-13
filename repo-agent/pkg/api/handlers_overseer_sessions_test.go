@@ -140,6 +140,7 @@ func overseerSessionServer(t *testing.T, daemon *fakeSessions) *gin.Engine {
 	r.GET("/api/overseers", server.getOverseers)
 	overseer := r.Group("/api/overseers", server.overseerAccess())
 	overseer.GET("/:name/work", server.getOverseerWork)
+	overseer.GET("/:name/workers-graph", server.getOverseerWorkersGraph)
 	scoped := overseer.Group("/:name", server.overseerScope())
 	scoped.GET("/task-sessions/:sandbox/:task", server.getTaskSession)
 	scoped.POST("/task-sessions/:sandbox/:task/prompt", server.promptTaskSession)

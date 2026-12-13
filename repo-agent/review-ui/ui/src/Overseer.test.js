@@ -2,6 +2,7 @@ import React from 'react';
 import {
     formatQueueTimestamp,
     getTimestampDetails,
+    overseerRoute,
 } from './Overseer';
 
 // The page pulls in the work view, which pulls in the board's session
@@ -96,6 +97,22 @@ describe('getTimestampDetails', () => {
         } finally {
             Date.now = originalDateNow;
         }
+    });
+});
+
+describe('overseerRoute', () => {
+    test('parses overseer name and optional sub-tab', () => {
+        expect(overseerRoute('#/overseers/kcc')).toEqual({ name: 'kcc', tab: 'work' });
+        expect(overseerRoute('#/overseers/kcc/graph')).toEqual({ name: 'kcc', tab: 'graph' });
+        expect(overseerRoute('#/overseers/kcc/queue')).toEqual({ name: 'kcc', tab: 'queue' });
+        expect(overseerRoute('#/overseers/kcc/logs')).toEqual({ name: 'kcc', tab: 'logs' });
+        expect(overseerRoute('#/overseers/kcc/keys')).toEqual({ name: 'kcc', tab: 'keys' });
+    });
+
+    test('rejects unknown tabs and popped-out task sessions', () => {
+        expect(overseerRoute('#/overseers/kcc/unknown')).toBeNull();
+        expect(overseerRoute('#/overseers/kcc/task-session/fix-kcc-1/recipe-fix-1')).toBeNull();
+        expect(overseerRoute('#/sessions')).toBeNull();
     });
 });
 

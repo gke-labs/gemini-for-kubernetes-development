@@ -63,6 +63,11 @@ type TaskQueueManager struct {
 	runsMu     sync.Mutex
 	runs       map[string][]api.EndedRun
 	runsLoaded bool
+
+	// depthMu guards depthSamples, a bounded in-memory ring buffer of live
+	// active/queued counts recorded at the end of dispatch cycles.
+	depthMu      sync.Mutex
+	depthSamples []depthSample
 }
 
 // runsKeptFor is how far back RunsSince can count: the give-up it serves

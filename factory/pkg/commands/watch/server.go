@@ -14,21 +14,31 @@ import (
 
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/watch/api"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/watch/concurrency"
+	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/watch/dispatcher"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/geminitokens"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/github"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/watch/rules"
 )
 
-// queueResponse is GET /api/v1/queue: the queue's, and the watch rules'
-// summary (each rule's runs, give-ups and drops at start, and how many
-// recorded decisions the engine decides the same on again). Here rather
-// than in package api, which package rules depends on.
+// queueResponse is GET /api/v1/queue: the queue's, the watch rules' summary,
+// and the dispatcher's live capacity/backoff/lock state.
 type queueResponse struct {
 	api.QueueResponse
-	Rules *rules.SummaryView `json:"rules,omitempty"`
+	Rules      *rules.SummaryView    `json:"rules,omitempty"`
+	Dispatcher *api.DispatcherStatus `json:"dispatcher,omitempty"`
 }
 
-func startQueueHTTPServer(ctx context.Context, queueMgr *concurrency.TaskQueueManager, addr string, summary *rules.Summary) {
+// timelineWindows strictly allow-lists query values for GET /api/v1/timeline.
+var timelineWindows = map[string]struct {
+	window time.Duration
+	bucket time.Duration
+}{
+	"6h":  {window: 6 * time.Hour, bucket: 15 * time.Minute},
+	"24h": {window: 24 * time.Hour, bucket: time.Hour},
+	"7d":  {window: 7 * 24 * time.Hour, bucket: 6 * time.Hour},
+}
+
+func startQueueHTTPServer(ctx context.Context, queueMgr *concurrency.TaskQueueManager, disp *dispatcher.Dispatcher, addr string, summary *rules.Summary) {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/api/v1/queue", func(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +52,35 @@ func startQueueHTTPServer(ctx context.Context, queueMgr *concurrency.TaskQueueMa
 			v := summary.View()
 			resp.Rules = &v
 		}
+		if disp != nil {
+			st := disp.Status(time.Now())
+			resp.Dispatcher = &st
+		}
 		_ = json.NewEncoder(w).Encode(resp)
+	})
+
+	// GET /api/v1/timeline: historical active workers, completions, failures,
+	// engine-unavailable outages, and drops bucketed over window (6h, 24h, 7d).
+	mux.HandleFunc("/api/v1/timeline", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		winKey := r.URL.Query().Get("window")
+		if winKey == "" {
+			winKey = "24h"
+		}
+		spec, ok := timelineWindows[winKey]
+		if !ok {
+			http.Error(w, "Invalid window parameter: allowed values are 6h, 24h, 7d", http.StatusBadRequest)
+			return
+		}
+		maxPending := 0
+		if disp != nil {
+			maxPending = disp.Status(time.Now()).MaxPending
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(queueMgr.BuildTimeline(time.Now(), winKey, spec.window, spec.bucket, maxPending))
 	})
 
 	// GET /api/v1/github-usage: this watch's GitHub requests since it

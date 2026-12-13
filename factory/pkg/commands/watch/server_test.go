@@ -14,6 +14,7 @@ import (
 
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/watch/api"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/watch/concurrency"
+	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/watch/dispatcher"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/watch/rules"
 )
 
@@ -47,7 +48,7 @@ func TestStartQueueHTTPServer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	go startQueueHTTPServer(ctx, mgr, addr, nil)
+	go startQueueHTTPServer(ctx, mgr, nil, addr, nil)
 
 	// Wait for server to start
 	time.Sleep(100 * time.Millisecond)
@@ -137,7 +138,7 @@ func TestQueueHTTPServerServesTheRulesSummary(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			mgr := concurrency.NewTaskQueueManager(concurrency.TaskQueueManagerConfig{QueueDir: t.TempDir()})
-			go startQueueHTTPServer(ctx, mgr, addr, tc.summary)
+			go startQueueHTTPServer(ctx, mgr, nil, addr, tc.summary)
 			time.Sleep(100 * time.Millisecond)
 			resp, err := http.Get(fmt.Sprintf("http://%s/api/v1/queue", addr))
 			if err != nil {
@@ -158,5 +159,71 @@ func TestQueueHTTPServerServesTheRulesSummary(t *testing.T) {
 				t.Errorf("rules = %+v", got.Rules)
 			}
 		})
+	}
+}
+
+func TestQueueHTTPServerServesDispatcherAndTimeline(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	_ = listener.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	mgr := concurrency.NewTaskQueueManager(concurrency.TaskQueueManagerConfig{QueueDir: t.TempDir()})
+	locks := concurrency.NewSandboxLockRegistry()
+	locks.TryAcquire("fix-kcc-42", "task-issue-42-rule-fix.yaml")
+	disp := dispatcher.New(dispatcher.Config{MaxPending: 25, MaxActions: 10}, dispatcher.Deps{
+		Queue:        mgr,
+		SandboxLocks: locks,
+	})
+
+	go startQueueHTTPServer(ctx, mgr, disp, addr, nil)
+	time.Sleep(100 * time.Millisecond)
+
+	// 1. GET /api/v1/queue includes dispatcher status
+	qResp, err := http.Get(fmt.Sprintf("http://%s/api/v1/queue", addr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer qResp.Body.Close()
+	var gotQ struct {
+		Dispatcher *api.DispatcherStatus `json:"dispatcher"`
+	}
+	if err := json.NewDecoder(qResp.Body).Decode(&gotQ); err != nil {
+		t.Fatal(err)
+	}
+	if gotQ.Dispatcher == nil || gotQ.Dispatcher.MaxPending != 25 || gotQ.Dispatcher.ActiveLeases["fix-kcc-42"] != "task-issue-42-rule-fix.yaml" {
+		t.Fatalf("unexpected dispatcher status: %+v", gotQ.Dispatcher)
+	}
+
+	// 2. GET /api/v1/timeline?window=6h returns 24 15-minute buckets
+	tlResp, err := http.Get(fmt.Sprintf("http://%s/api/v1/timeline?window=6h", addr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tlResp.Body.Close()
+	if tlResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", tlResp.StatusCode)
+	}
+	var gotTL api.WorkerTimeline
+	if err := json.NewDecoder(tlResp.Body).Decode(&gotTL); err != nil {
+		t.Fatal(err)
+	}
+	if gotTL.Window != "6h" || gotTL.BucketSeconds != 900 || len(gotTL.Points) != 24 || gotTL.MaxPending != 25 {
+		t.Fatalf("unexpected timeline: window=%s bucket=%d len=%d maxPending=%d", gotTL.Window, gotTL.BucketSeconds, len(gotTL.Points), gotTL.MaxPending)
+	}
+
+	// 3. Invalid window rejected with 400
+	badResp, err := http.Get(fmt.Sprintf("http://%s/api/v1/timeline?window=999h", addr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid window, got %d", badResp.StatusCode)
 	}
 }

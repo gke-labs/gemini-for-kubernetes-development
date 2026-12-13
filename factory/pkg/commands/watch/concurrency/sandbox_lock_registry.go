@@ -74,3 +74,22 @@ func (r *SandboxLockRegistry) IsBusy(sandboxName string) bool {
 	_, busy := r.leases[sandboxName]
 	return busy
 }
+
+// Snapshot returns a copy of currently active sandbox leases (sandboxName -> taskFilename).
+func (r *SandboxLockRegistry) Snapshot() map[string]string {
+	if r == nil {
+		return nil
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if len(r.leases) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(r.leases))
+	for k, v := range r.leases {
+		out[k] = v
+	}
+	return out
+}

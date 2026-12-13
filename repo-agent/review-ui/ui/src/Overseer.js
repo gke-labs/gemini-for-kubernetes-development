@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import './App.css';
 import OverseerWork from './OverseerWork';
+import OverseerGraph from './OverseerGraph';
 import BoardPicker from './BoardPicker';
 import { taskLabel, taskLabelTitle } from './WorkBits';
 
@@ -80,11 +81,17 @@ export const TaskTypeCell = ({ task }) => {
     );
 };
 
-// overseerRoute reads #/overseers/<name>: the overseer the page is on.
-// (#/overseers/<name>/task-session/… is a popped-out session, App's.)
+const OVERSEER_TABS = new Set(['work', 'graph', 'queue', 'logs', 'keys']);
+
+// overseerRoute reads #/overseers/<name>[/<tab>]: the overseer and optional
+// sub-tab the page is on. (#/overseers/<name>/task-session/… is a popped-out
+// session handled by App's taskSessionRoute.)
 export function overseerRoute(hash = window.location.hash) {
-    const m = hash.match(/^#\/overseers\/([A-Za-z0-9._-]+)$/);
-    return m ? { name: m[1] } : null;
+    const m = hash.match(/^#\/overseers\/([A-Za-z0-9._-]+)(?:\/([a-z]+))?$/);
+    if (!m) return null;
+    const tab = m[2] || 'work';
+    if (!OVERSEER_TABS.has(tab)) return null;
+    return { name: m[1], tab };
 }
 
 // OVERSEER_KEY remembers the overseer last shown: the page unmounts when
@@ -94,24 +101,25 @@ const OVERSEER_KEY = 'overseer.active';
 const repoPath = (url) => (url || '').replace(/\.git$/, '').replace(/^https?:\/\/github\.com\//, '');
 
 const Overseer = ({ namespace: userNamespace }) => {
+    const initialRoute = useRef(overseerRoute());
     const [overseers, setOverseers] = useState([]);
     const [error, setError] = useState(null);
     const [activeOverseer, setActiveOverseer] = useState(null);
     // The overseer to open on: the URL's, else the one last shown.
     const wantedRef = useRef((() => {
-        const route = overseerRoute();
-        if (route) return route.name;
+        if (initialRoute.current) return initialRoute.current.name;
         try { return localStorage.getItem(OVERSEER_KEY) || ''; } catch (e) { return ''; }
     })());
 
-    const [logs, setLogs] = useState('');
-    const [showOverseerLogs, setShowOverseerLogs] = useState(false);
+    const [activeTab, setActiveTab] = useState(() => (initialRoute.current ? initialRoute.current.tab : 'work'));
+    const showTaskQueue = activeTab === 'queue';
+    const showOverseerLogs = activeTab === 'logs';
+    const showStatus = activeTab === 'keys';
+    const showGraph = activeTab === 'graph';
 
-    const [showTaskQueue, setShowTaskQueue] = useState(false);
+    const [logs, setLogs] = useState('');
     const [queueData, setQueueData] = useState(null);
     const [queueFilter, setQueueFilter] = useState('');
-
-    const [showStatus, setShowStatus] = useState(false);
     const [statusData, setStatusData] = useState(null);
     const [statusLoading, setStatusLoading] = useState(false);
 
@@ -278,18 +286,21 @@ const Overseer = ({ namespace: userNamespace }) => {
 
     const handleOverseerClick = (ov) => {
         setActiveOverseer(ov);
-        setShowOverseerLogs(false);
-        setShowStatus(false);
-        setShowTaskQueue(false);
+        if (activeTab !== 'graph') {
+            setActiveTab('work');
+        }
     };
 
-    // The URL and the browser say which overseer is shown: a reload, a
-    // link, or a toggle back from another view opens on it.
+    // The URL and the browser say which overseer and sub-tab are shown: a
+    // reload, a shared link, or a toggle back from another view opens on it.
     useEffect(() => {
         if (!activeOverseerName) return;
-        window.history.replaceState(null, '', `#/overseers/${activeOverseerName}`);
+        const nextHash = activeTab && activeTab !== 'work'
+            ? `#/overseers/${activeOverseerName}/${activeTab}`
+            : `#/overseers/${activeOverseerName}`;
+        window.history.replaceState(null, '', nextHash);
         try { localStorage.setItem(OVERSEER_KEY, activeOverseerName); } catch (e) { /* private mode */ }
-    }, [activeOverseerName]);
+    }, [activeOverseerName, activeTab]);
 
     const isOverseerInUpgradeMode = (overseer) => {
         if (!overseer) return false;
@@ -390,17 +401,24 @@ const Overseer = ({ namespace: userNamespace }) => {
                 </div>
 
                 {/* Sub-Tab Navigation Bar */}
-                <div style={{ display: 'flex', gap: '10px', marginBottom: '20px', borderBottom: '1px solid var(--border-color)', paddingBottom: '12px' }}>
+                <div style={{ display: 'flex', gap: '10px', marginBottom: '20px', borderBottom: '1px solid var(--border-color)', paddingBottom: '12px', flexWrap: 'wrap' }}>
                     <button 
-                        className={`btn ${!showTaskQueue && !showOverseerLogs && !showStatus ? 'btn-primary' : 'btn-secondary'}`}
-                        onClick={() => { setShowTaskQueue(false); setShowOverseerLogs(false); setShowStatus(false); }}
+                        className={`btn ${activeTab === 'work' ? 'btn-primary' : 'btn-secondary'}`}
+                        onClick={() => setActiveTab('work')}
                         style={{ fontWeight: '600', padding: '8px 16px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                     >
                         🧭 Work
                     </button>
                     <button 
+                        className={`btn ${showGraph ? 'btn-primary' : 'btn-secondary'}`}
+                        onClick={() => setActiveTab('graph')}
+                        style={{ fontWeight: '600', padding: '8px 16px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                    >
+                        🕸️ Workers &amp; Blockers
+                    </button>
+                    <button 
                         className={`btn ${showTaskQueue ? 'btn-primary' : 'btn-secondary'}`}
-                        onClick={() => { setShowTaskQueue(true); setShowOverseerLogs(false); setShowStatus(false); }}
+                        onClick={() => setActiveTab('queue')}
                         style={{ fontWeight: '600', padding: '8px 16px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                     >
                         📥 Queue ({queueData?.summary?.totalPending || 0})
@@ -412,14 +430,14 @@ const Overseer = ({ namespace: userNamespace }) => {
                     </button>
                     <button 
                         className={`btn ${showOverseerLogs ? 'btn-primary' : 'btn-secondary'}`}
-                        onClick={() => { setShowOverseerLogs(true); setShowTaskQueue(false); setShowStatus(false); }}
+                        onClick={() => setActiveTab('logs')}
                         style={{ fontWeight: '600', padding: '8px 16px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                     >
                         📜 Logs
                     </button>
                     <button 
                         className={`btn ${showStatus ? 'btn-primary' : 'btn-secondary'}`}
-                        onClick={() => { setShowStatus(true); setShowTaskQueue(false); setShowOverseerLogs(false); }}
+                        onClick={() => setActiveTab('keys')}
                         style={{ fontWeight: '600', padding: '8px 16px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                     >
                         🔑 Keys
@@ -825,9 +843,9 @@ const Overseer = ({ namespace: userNamespace }) => {
                                 <button 
                                     className="btn btn-sm" 
                                     style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '6px' }}
-                                    onClick={() => setShowOverseerLogs(false)}
+                                    onClick={() => setActiveTab('work')}
                                 >
-                                    ⬅ Back to Sandboxes Table
+                                    ⬅ Back to Work
                                 </button>
                                 <h4 style={{ margin: 0 }}>Overseer Watch Daemon Logs</h4>
                             </div>
@@ -839,6 +857,8 @@ const Overseer = ({ namespace: userNamespace }) => {
                             </pre>
                         </div>
                     </div>
+                ) : showGraph && activeOverseer ? (
+                    <OverseerGraph overseer={activeOverseer.metadata.name} />
                 ) : activeOverseer ? (
                     <OverseerWork overseer={activeOverseer.metadata.name} />
                 ) : (
