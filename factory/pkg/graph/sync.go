@@ -402,7 +402,12 @@ func observeChildren(ctx context.Context, gh GitHub, opts Options, o *Observed) 
 			}
 			fixes := fixesRE(n)
 			for _, r := range refs {
-				if r.IsPR && r.Merged && isBot(r.Author) {
+				// Only a PR that fixes the child (its body says so) did
+				// its work: one that merely mentions it - a fix of a
+				// blocker the step found, naming the step it unblocks
+				// (KCC #18126 for #17975) - neither completes it nor
+				// stands in for its group's PR.
+				if r.IsPR && r.Merged && isBot(r.Author) && fixes.MatchString(r.Body) {
 					c.MergedBotPR, c.MergedPRLabels = r.Number, r.Labels
 				}
 				if r.IsPR && r.Open && isBot(r.Author) && fixes.MatchString(r.Body) {
@@ -421,8 +426,9 @@ func observeChildren(ctx context.Context, gh GitHub, opts Options, o *Observed) 
 			if err != nil {
 				return err
 			}
+			fixes := fixesRE(n)
 			for _, r := range refs {
-				if r.IsPR && r.Merged && isBot(r.Author) && r.Number > c.MergedPR {
+				if r.IsPR && r.Merged && isBot(r.Author) && r.Number > c.MergedPR && fixes.MatchString(r.Body) {
 					c.MergedPR, c.MergedPRLabels = r.Number, r.Labels
 				}
 			}

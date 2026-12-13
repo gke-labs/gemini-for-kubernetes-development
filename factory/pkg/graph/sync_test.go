@@ -308,8 +308,16 @@ func TestSyncMergedBotPR(t *testing.T) {
 	if !f.Issues[a].Open {
 		t.Fatal("a PR by someone outside the pool completed the child")
 	}
-	f.Issues[301] = &graphtest.Issue{Title: "bot PR", Author: "hopper-coder-bot", IsPR: true, Merged: true}
-	f.Issues[a].Refs = []int{300, 301}
+	// A bot PR that only mentions the child (a fix of a blocker it found,
+	// naming the step it unblocks: KCC #18126 for #17975) is not its work.
+	f.Issues[302] = &graphtest.Issue{Title: "blocker fix", Author: "lovelace-coder-bot", IsPR: true, Merged: true, Body: fmt.Sprintf("Unblocks #%d.\n\nFixes #999", a)}
+	f.Issues[a].Refs = []int{300, 302}
+	sync(t, f, opts)
+	if !f.Issues[a].Open {
+		t.Fatal("a merged bot PR that only mentions the child completed it")
+	}
+	f.Issues[301] = &graphtest.Issue{Title: "bot PR", Author: "hopper-coder-bot", IsPR: true, Merged: true, Body: fmt.Sprintf("Fixes #%d", a)}
+	f.Issues[a].Refs = []int{300, 302, 301}
 	sync(t, f, opts)
 	if f.Issues[a].Open || f.Issues[a].Reason != "completed" || childOf(f, 100, "b") == 0 {
 		t.Errorf("a open %v reason %q, b=#%d", f.Issues[a].Open, f.Issues[a].Reason, childOf(f, 100, "b"))
