@@ -138,6 +138,8 @@ type QueueResponse struct {
 	// Cooldowns are the tasks the watch's issue scanner holds back because
 	// the same task finished too recently. An older watch serves none.
 	Cooldowns []QueueCooldownItem `json:"cooldowns,omitempty"`
+	// Drops are the tasks the dispatcher dropped recently before starting.
+	Drops []QueueDropItem `json:"drops,omitempty"`
 	// Failures are the tasks that failed and have not succeeded since,
 	// with what their child said went wrong. An older watch serves none.
 	Failures []QueueFailureItem `json:"failures,omitempty"`
@@ -145,6 +147,34 @@ type QueueResponse struct {
 	// tasks dropped at start, and how many recorded decisions the engine
 	// decides the same on again; an older watch serves none.
 	Rules *QueueRules `json:"rules,omitempty"`
+	// Dispatcher is the watch dispatcher's live capacity, backoff/drain state,
+	// active sandbox leases, and per-task skip reasons; nil on older watches.
+	Dispatcher *QueueDispatcherStatus `json:"dispatcher,omitempty"`
+}
+
+// QueueDropItem is a task dropped by the dispatcher before it started.
+type QueueDropItem struct {
+	FileName string `json:"fileName"`
+	Number   int    `json:"number"`
+	URL      string `json:"url,omitempty"`
+	Type     string `json:"type"`
+	Rule     string `json:"rule,omitempty"`
+	Recipe   string `json:"recipe,omitempty"`
+	Reason   string `json:"reason"`
+	At       string `json:"at"`
+}
+
+// QueueDispatcherStatus mirrors factory watch's api.DispatcherStatus.
+type QueueDispatcherStatus struct {
+	MaxPending               int               `json:"maxPending"`
+	MaxActions               int               `json:"maxActions"`
+	DrainMode                bool              `json:"drainMode"`
+	EngineBackoffUntil       string            `json:"engineBackoffUntil,omitempty"`
+	EngineBackoffStepSeconds int               `json:"engineBackoffStepSeconds,omitempty"`
+	LastDispatchAt           string            `json:"lastDispatchAt,omitempty"`
+	CycleHaltedReason        string            `json:"cycleHaltedReason,omitempty"`
+	ActiveLeases             map[string]string `json:"activeLeases,omitempty"`
+	BlockedTasks             map[string]string `json:"blockedTasks,omitempty"`
 }
 
 // QueueRules is the watch rules' summary, as the watch serves it

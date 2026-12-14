@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/watch/api"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/watch/concurrency"
+	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/watch/dispatcher"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/watch/rules"
 )
 
@@ -47,7 +49,7 @@ func TestStartQueueHTTPServer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	go startQueueHTTPServer(ctx, mgr, addr, nil)
+	go startQueueHTTPServer(ctx, mgr, nil, addr, nil)
 
 	// Wait for server to start
 	time.Sleep(100 * time.Millisecond)
@@ -137,7 +139,7 @@ func TestQueueHTTPServerServesTheRulesSummary(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			mgr := concurrency.NewTaskQueueManager(concurrency.TaskQueueManagerConfig{QueueDir: t.TempDir()})
-			go startQueueHTTPServer(ctx, mgr, addr, tc.summary)
+			go startQueueHTTPServer(ctx, mgr, nil, addr, tc.summary)
 			time.Sleep(100 * time.Millisecond)
 			resp, err := http.Get(fmt.Sprintf("http://%s/api/v1/queue", addr))
 			if err != nil {
@@ -159,4 +161,70 @@ func TestQueueHTTPServerServesTheRulesSummary(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestQueueHTTPServerServesDispatcherAndTimeline(t *testing.T) {
+	newHandler := func(t *testing.T) http.Handler {
+		t.Helper()
+		mgr := concurrency.NewTaskQueueManager(concurrency.TaskQueueManagerConfig{QueueDir: t.TempDir()})
+		locks := concurrency.NewSandboxLockRegistry()
+		locks.TryAcquire("fix-kcc-42", "task-issue-42-rule-fix.yaml")
+		disp := dispatcher.New(dispatcher.Config{MaxPending: 25, MaxActions: 10}, dispatcher.Deps{
+			Queue:        mgr,
+			SandboxLocks: locks,
+		})
+		return newQueueHTTPServer(mgr, disp, nil).handler()
+	}
+
+	t.Run("GET /api/v1/queue includes dispatcher status", func(t *testing.T) {
+		h := newHandler(t)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/queue", nil)
+
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		var got struct {
+			Dispatcher *api.DispatcherStatus `json:"dispatcher"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Dispatcher == nil || got.Dispatcher.MaxPending != 25 || got.Dispatcher.ActiveLeases["fix-kcc-42"] != "task-issue-42-rule-fix.yaml" {
+			t.Fatalf("unexpected dispatcher status: %+v", got.Dispatcher)
+		}
+	})
+
+	t.Run("GET /api/v1/timeline?window=6h returns 24 15-minute buckets", func(t *testing.T) {
+		h := newHandler(t)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/timeline?window=6h", nil)
+
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		var got api.WorkerTimeline
+		if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Window != "6h" || got.BucketSeconds != 900 || len(got.Points) != 24 || got.MaxPending != 25 {
+			t.Fatalf("unexpected timeline: window=%s bucket=%d len=%d maxPending=%d", got.Window, got.BucketSeconds, len(got.Points), got.MaxPending)
+		}
+	})
+
+	t.Run("GET /api/v1/timeline rejects invalid window with 400", func(t *testing.T) {
+		h := newHandler(t)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/timeline?window=999h", nil)
+
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", rec.Code)
+		}
+	})
 }

@@ -153,6 +153,65 @@ type Dispatcher struct {
 	backoffMu    sync.Mutex
 	backoffUntil time.Time
 	backoffStep  time.Duration
+
+	// status records the latest dispatch cycle outcome surfaced via Status.
+	status *statusTracker
+}
+
+// New constructs a Dispatcher from its configuration and dependencies.
+func New(cfg Config, deps Deps) *Dispatcher {
+	if cfg.Interval <= 0 {
+		cfg.Interval = DefaultInterval
+	}
+	locks := deps.SandboxLocks
+	if locks == nil {
+		locks = concurrency.NewSandboxLockRegistry()
+	}
+	return &Dispatcher{
+		cfg:          cfg,
+		queue:        deps.Queue,
+		sandboxLocks: locks,
+		sandboxes:    deps.Sandboxes,
+		coordinator:  deps.Coordinator,
+		runner:       deps.Runner,
+		ephemeral:    deps.Ephemeral,
+		status:       newStatusTracker(),
+	}
+}
+
+// Status returns a snapshot of the dispatcher's live capacity, backoff/drain
+// gates, active sandbox leases, and per-task skip reasons from the last cycle.
+func (d *Dispatcher) Status(now time.Time) api.DispatcherStatus {
+	if d == nil {
+		return api.DispatcherStatus{}
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	drainMode := false
+	pendingCount, liveProcessing := 0, 0
+	if d.queue != nil {
+		drainMode = d.queue.IsDrainMode()
+		pendingCount, liveProcessing, _ = d.queue.GetCounts()
+	}
+	activeLeases := d.sandboxLocks.Snapshot()
+
+	d.backoffMu.Lock()
+	backoffUntil, backoffStep := d.backoffUntil, d.backoffStep
+	d.backoffMu.Unlock()
+
+	return d.status.snapshot(
+		now,
+		d.cfg.MaxPending,
+		d.cfg.MaxActions,
+		drainMode,
+		backoffUntil,
+		backoffStep,
+		activeLeases,
+		liveProcessing,
+		pendingCount,
+	)
 }
 
 // The engine backoff's first and longest waits.
@@ -190,22 +249,6 @@ func (d *Dispatcher) engineBackedOff(now time.Time) (time.Time, bool) {
 	d.backoffMu.Lock()
 	defer d.backoffMu.Unlock()
 	return d.backoffUntil, now.Before(d.backoffUntil)
-}
-
-// New constructs a Dispatcher from its configuration and dependencies.
-func New(cfg Config, deps Deps) *Dispatcher {
-	if cfg.Interval <= 0 {
-		cfg.Interval = DefaultInterval
-	}
-	return &Dispatcher{
-		cfg:          cfg,
-		queue:        deps.Queue,
-		sandboxLocks: deps.SandboxLocks,
-		sandboxes:    deps.Sandboxes,
-		coordinator:  deps.Coordinator,
-		runner:       deps.Runner,
-		ephemeral:    deps.Ephemeral,
-	}
 }
 
 // Run executes the dispatch loop until ctx is cancelled.
@@ -316,33 +359,41 @@ func (d *Dispatcher) DispatchOnce(ctx context.Context) {
 	_ = d.queue.SyncIncomingFromDisk()
 
 	var releasedTasks []string
-	defer func() {
-		for _, fn := range releasedTasks {
-			_ = d.queue.ReleaseTask(fn)
-		}
-	}()
-
+	blockedInCycle := make(map[string]string)
+	cycleHalted := ""
 	actionsTaken := 0
 	activeSandboxesInCycle := make(map[string]bool)
 	var runningCount int
 	countedRunning := false
+	canceled := false
+
+	defer func() {
+		d.finishCycle(releasedTasks, cycleHalted, blockedInCycle, runningCount, countedRunning, canceled)
+	}()
 
 	for {
 		select {
 		case <-ctx.Done():
+			canceled = true
 			return
 		default:
 		}
 
 		if d.queue.IsDrainMode() {
+			cycleHalted = "drain-mode"
 			klog.Infof("[DO NOT PROCESS] Drain mode detected during cycle execution. Stopping scheduling of remaining queued tasks.")
 			return
 		}
 		if until, waiting := d.engineBackedOff(time.Now()); waiting {
+			cycleHalted = "engine-backoff"
 			klog.Infof("Not starting tasks until %s: the engine could not serve a run (its model at capacity)", until.UTC().Format(time.TimeOnly))
 			return
 		}
+		pendingCount, filesInProcessing, _ := d.queue.GetCounts()
 		if actionsTaken >= d.cfg.MaxActions {
+			if pendingCount > 0 {
+				cycleHalted = "max-actions"
+			}
 			fmt.Printf("Reached maximum actions limit (%d) for this cycle. Stopping execution.\n", d.cfg.MaxActions)
 			return
 		}
@@ -355,10 +406,12 @@ func (d *Dispatcher) DispatchOnce(ctx context.Context) {
 			}
 			countedRunning = true
 		}
-		_, filesInProcessing, _ := d.queue.GetCounts()
 		activeCount := max(runningCount, filesInProcessing)
 
 		if activeCount >= d.cfg.MaxPending {
+			if pendingCount > 0 {
+				cycleHalted = "max-pending"
+			}
 			fmt.Printf("Reached maximum pending sandboxes limit (%d). Skipping remaining queue items.\n", d.cfg.MaxPending)
 			return
 		}
@@ -377,12 +430,17 @@ func (d *Dispatcher) DispatchOnce(ctx context.Context) {
 		}
 
 		sandboxName := d.sandboxes.ResolveTaskName(ctx, task)
-		dispatched, requeue := d.dispatchTask(ctx, filename, task, sandboxName, activeSandboxesInCycle)
+		dispatched, requeue, skipReason := d.dispatchTask(ctx, filename, task, sandboxName, activeSandboxesInCycle)
 		if requeue {
 			releasedTasks = append(releasedTasks, filename)
+			if skipReason != "" {
+				blockedInCycle[filename] = skipReason
+			}
 		}
 		if dispatched {
-			activeSandboxesInCycle[sandboxName] = true
+			if sandboxName != "" {
+				activeSandboxesInCycle[sandboxName] = true
+			}
 			actionsTaken++
 			if !d.cfg.DryRun {
 				runningCount++
@@ -391,31 +449,54 @@ func (d *Dispatcher) DispatchOnce(ctx context.Context) {
 	}
 }
 
+func (d *Dispatcher) finishCycle(releasedTasks []string, cycleHalted string, blockedInCycle map[string]string, runningCount int, countedRunning, canceled bool) {
+	for _, fn := range releasedTasks {
+		_ = d.queue.ReleaseTask(fn)
+	}
+	if canceled {
+		// Do not record a partial depth sample or overwrite status when the
+		// cycle was aborted mid-flight by context cancellation.
+		return
+	}
+	now := time.Now()
+	pendingCount, filesInProcessing, _ := d.queue.GetCounts()
+	effectiveRunning := runningCount
+	if !countedRunning {
+		// Early return (e.g. drain-mode or engine-backoff) before CountRunningTasks:
+		// fall back to the last observed running sandbox count rather than zero.
+		effectiveRunning = d.status.lastKnownRunningCount()
+	}
+	activeCount := max(effectiveRunning, filesInProcessing)
+	d.status.recordCycle(now, cycleHalted, blockedInCycle, activeCount, filesInProcessing, runningCount, countedRunning)
+	d.queue.RecordDepthSnapshot(activeCount, pendingCount, now)
+}
+
 // dispatchTask validates a single claimed task and, if it is eligible, starts a
 // worker goroutine for it. It reports whether the task counted as an action for
-// this cycle, and whether the claimed task must be returned to the incoming queue.
-func (d *Dispatcher) dispatchTask(ctx context.Context, filename string, task *api.QueueTask, sandboxName string, activeSandboxesInCycle map[string]bool) (dispatched, requeue bool) {
-	if activeSandboxesInCycle[sandboxName] || d.sandboxLocks.IsBusy(sandboxName) {
+// this cycle, whether the claimed task must be returned to the incoming queue,
+// and an optional machine-readable reason when skipped and requeued.
+func (d *Dispatcher) dispatchTask(ctx context.Context, filename string, task *api.QueueTask, sandboxName string, activeSandboxesInCycle map[string]bool) (dispatched, requeue bool, skipReason string) {
+	if sandboxName != "" && (activeSandboxesInCycle[sandboxName] || d.sandboxLocks.IsBusy(sandboxName)) {
 		klog.Infof("Skipping task %s because sandbox %s is already scheduled or busy.", filename, sandboxName)
-		return false, true
+		return false, true, "sandbox-busy:" + sandboxName
 	}
 
 	// Check if target sandbox pod is currently running in Kubernetes
 	running, err := d.sandboxes.IsTaskRunning(ctx, sandboxName)
 	if err != nil {
 		klog.Errorf("Failed to check if sandbox %s is running: %v", sandboxName, err)
-		return false, true
+		return false, true, "probe-error:" + sandboxName
 	}
 	if running {
 		klog.Infof("Skipping task %s because sandbox %s is currently busy running another task.", filename, sandboxName)
-		return false, true
+		return false, true, "pod-busy:" + sandboxName
 	}
 
 	// Validate GitHub status (stop label or closed)
 	if cancel, reason := d.coordinator.ShouldCancelTask(ctx, task); cancel {
 		klog.Infof("Skipping task %s and removing from incoming because %s", filename, reason)
 		_ = d.queue.RemoveTask(filename)
-		return false, false
+		return false, false, ""
 	}
 
 	// The rules, deciding again on the item's facts now, as if the task
@@ -427,7 +508,7 @@ func (d *Dispatcher) dispatchTask(ctx context.Context, filename string, task *ap
 		if drop, reason := d.coordinator.Redecide(ctx, filename, task); drop {
 			klog.Infof("Dropping task %s before it starts: %s", filename, reason)
 			_ = d.queue.DropTask(filename, task, reason)
-			return false, false
+			return false, false, ""
 		}
 	}
 
@@ -438,7 +519,7 @@ func (d *Dispatcher) dispatchTask(ctx context.Context, filename string, task *ap
 	} else if reason != "" {
 		klog.Infof("Skipping task %s and removing from incoming because sandbox %s needs a person: %s", filename, sandboxName, reason)
 		_ = d.queue.RemoveTask(filename)
-		return false, false
+		return false, false, ""
 	}
 
 	// Note: whether a task already finished in its sandbox is settled by Recover
@@ -449,19 +530,19 @@ func (d *Dispatcher) dispatchTask(ctx context.Context, filename string, task *ap
 
 	if !d.sandboxLocks.TryAcquire(sandboxName, filename) {
 		klog.Infof("Skipping task %s because lease for sandbox %s could not be acquired.", filename, sandboxName)
-		return false, true
+		return false, true, "sandbox-busy:" + sandboxName
 	}
 
 	if d.cfg.DryRun {
 		d.sandboxLocks.Release(sandboxName, filename)
 		fmt.Printf("[DRYRUN] Would process task %s (Type: %s, URL: %s)\n", filename, task.Type, task.URL)
-		return true, true
+		return true, true, ""
 	}
 
 	if err := d.queue.StartTask(filename, task); err != nil {
 		klog.Errorf("Failed to start task %s: %v", filename, err)
 		d.sandboxLocks.Release(sandboxName, filename)
-		return false, true
+		return false, true, "start-error"
 	}
 
 	// The worker outlives the dispatch loop: see Run and drain.
@@ -476,7 +557,7 @@ func (d *Dispatcher) dispatchTask(ctx context.Context, filename string, task *ap
 		d.executeTask(workerCtx, filename, task, sandboxName)
 	}()
 
-	return true, false
+	return true, false, ""
 }
 
 // executeTask runs a started task to completion and records the outcome in the queue.
@@ -584,4 +665,13 @@ func (d *Dispatcher) suspendChoreSandbox(ctx context.Context, taskFilename, sand
 	if err := d.sandboxes.Suspend(ctx, sandboxName); err != nil {
 		klog.Warningf("Failed to suspend sandbox '%s' after agent chore task %s: %v", sandboxName, taskFilename, err)
 	}
+}
+
+// MaxPending returns the configured concurrent worker cap without acquiring
+// runtime status locks.
+func (d *Dispatcher) MaxPending() int {
+	if d == nil {
+		return 0
+	}
+	return d.cfg.MaxPending
 }

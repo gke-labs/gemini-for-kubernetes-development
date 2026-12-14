@@ -14,114 +14,174 @@ import (
 
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/watch/api"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/watch/concurrency"
+	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/watch/dispatcher"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/geminitokens"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/github"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/watch/rules"
 )
 
-// queueResponse is GET /api/v1/queue: the queue's, and the watch rules'
-// summary (each rule's runs, give-ups and drops at start, and how many
-// recorded decisions the engine decides the same on again). Here rather
-// than in package api, which package rules depends on.
+// queueResponse is GET /api/v1/queue: the queue's, the watch rules' summary,
+// and the dispatcher's live capacity/backoff/lock state.
 type queueResponse struct {
 	api.QueueResponse
-	Rules *rules.SummaryView `json:"rules,omitempty"`
+	Rules      *rules.SummaryView    `json:"rules,omitempty"`
+	Dispatcher *api.DispatcherStatus `json:"dispatcher,omitempty"`
 }
 
-func startQueueHTTPServer(ctx context.Context, queueMgr *concurrency.TaskQueueManager, addr string, summary *rules.Summary) {
-	mux := http.NewServeMux()
+// queueHTTPServer serves the watch daemon's embedded HTTP inspection and
+// control endpoints (:13338).
+type queueHTTPServer struct {
+	queueMgr *concurrency.TaskQueueManager
+	disp     *dispatcher.Dispatcher
+	summary  *rules.Summary
+}
 
-	mux.HandleFunc("/api/v1/queue", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		resp := queueResponse{QueueResponse: queueMgr.GetQueueResponse()}
-		if summary != nil {
-			v := summary.View()
-			resp.Rules = &v
-		}
-		_ = json.NewEncoder(w).Encode(resp)
-	})
+func newQueueHTTPServer(queueMgr *concurrency.TaskQueueManager, disp *dispatcher.Dispatcher, summary *rules.Summary) *queueHTTPServer {
+	return &queueHTTPServer{
+		queueMgr: queueMgr,
+		disp:     disp,
+		summary:  summary,
+	}
+}
 
-	// GET /api/v1/github-usage: this watch's GitHub requests since it
-	// started, and its tasks' child processes' (reported so far), by token,
-	// component and endpoint, each by outcome (charged reads and writes, free
-	// 304s, GraphQL), and each token's rate limits GitHub last reported.
-	mux.HandleFunc("/api/v1/github-usage", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		ingestChildUsage()
-		_ = json.NewEncoder(w).Encode(github.ProcessUsage())
-	})
-
-	mux.HandleFunc("/api/v1/status", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		status, err := geminitokens.GetTokensStatus()
-		if err != nil {
-			http.Error(w, fmt.Sprintf("Failed to get tokens status: %v", err), http.StatusInternalServerError)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(status)
-	})
-
-	mux.HandleFunc("/api/v1/queue/", func(w http.ResponseWriter, r *http.Request) {
-		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/queue/"), "/")
-		if len(parts) == 0 || parts[0] == "" {
-			http.Error(w, "Task filename required", http.StatusBadRequest)
-			return
-		}
-		filename := filepath.Base(parts[0])
-
-		if r.Method == http.MethodDelete {
-			if err := queueMgr.RemoveTask(filename); err != nil && !os.IsNotExist(err) {
-				http.Error(w, fmt.Sprintf("Failed to remove task: %v", err), http.StatusInternalServerError)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]string{"status": "deleted", "fileName": filename})
-			return
-		}
-
-		if r.Method == http.MethodPost && len(parts) >= 2 && parts[1] == "priority" {
-			var body struct {
-				Priority api.TaskPriority `json:"priority"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Priority == "" {
-				http.Error(w, "Invalid JSON body, priority required", http.StatusBadRequest)
-				return
-			}
-
-			if err := queueMgr.UpdateTaskPriority(filename, body.Priority); err != nil {
-				http.Error(w, fmt.Sprintf("Failed to update priority: %v", err), http.StatusNotFound)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]string{"status": "updated", "priority": string(body.Priority), "fileName": filename})
-			return
-		}
-
-		http.Error(w, "Not found", http.StatusNotFound)
-	})
-
-	server := &http.Server{Addr: addr, Handler: mux}
+func startQueueHTTPServer(ctx context.Context, queueMgr *concurrency.TaskQueueManager, disp *dispatcher.Dispatcher, addr string, summary *rules.Summary) {
+	srv := &http.Server{
+		Addr:    addr,
+		Handler: newQueueHTTPServer(queueMgr, disp, summary).handler(),
+	}
 	klog.Infof("Starting embedded Overseer Queue HTTP server on %s", addr)
 	go func() {
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			klog.Warningf("Overseer Queue HTTP server error: %v", err)
 		}
 	}()
 
 	<-ctx.Done()
-	_ = server.Close()
+	_ = srv.Close()
+}
+
+func (s *queueHTTPServer) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/queue", s.handleQueue)
+	mux.HandleFunc("/api/v1/timeline", s.handleTimeline)
+	mux.HandleFunc("/api/v1/github-usage", s.handleGitHubUsage)
+	mux.HandleFunc("/api/v1/status", s.handleStatus)
+	mux.HandleFunc("/api/v1/queue/", s.handleQueueItem)
+	return mux
+}
+
+func (s *queueHTTPServer) handleQueue(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	resp := queueResponse{QueueResponse: s.queueMgr.GetQueueResponse()}
+	if s.summary != nil {
+		v := s.summary.View()
+		resp.Rules = &v
+	}
+	if s.disp != nil {
+		st := s.disp.Status(time.Now())
+		resp.Dispatcher = &st
+	}
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// timelineWindows strictly allow-lists query values for GET /api/v1/timeline.
+var timelineWindows = map[string]struct {
+	window time.Duration
+	bucket time.Duration
+}{
+	"6h":  {window: 6 * time.Hour, bucket: 15 * time.Minute},
+	"24h": {window: 24 * time.Hour, bucket: time.Hour},
+	"7d":  {window: 7 * 24 * time.Hour, bucket: 6 * time.Hour},
+}
+
+// handleTimeline serves historical active workers, completions, failures,
+// engine-unavailable outages, and drops bucketed over window (6h, 24h, 7d).
+func (s *queueHTTPServer) handleTimeline(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	winKey := r.URL.Query().Get("window")
+	if winKey == "" {
+		winKey = "24h"
+	}
+	spec, ok := timelineWindows[winKey]
+	if !ok {
+		http.Error(w, "Invalid window parameter: allowed values are 6h, 24h, 7d", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(s.queueMgr.BuildTimeline(time.Now(), winKey, spec.window, spec.bucket, s.disp.MaxPending()))
+}
+
+// handleGitHubUsage serves this watch's GitHub requests since it started, and
+// its tasks' child processes' (reported so far), by token, component and
+// endpoint, and each token's rate limits GitHub last reported.
+func (s *queueHTTPServer) handleGitHubUsage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	ingestChildUsage()
+	_ = json.NewEncoder(w).Encode(github.ProcessUsage())
+}
+
+func (s *queueHTTPServer) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	status, err := geminitokens.GetTokensStatus()
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to get tokens status: %v", err), http.StatusInternalServerError)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(status)
+}
+
+func (s *queueHTTPServer) handleQueueItem(w http.ResponseWriter, r *http.Request) {
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/queue/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		http.Error(w, "Task filename required", http.StatusBadRequest)
+		return
+	}
+	filename := filepath.Base(parts[0])
+
+	if r.Method == http.MethodDelete {
+		if err := s.queueMgr.RemoveTask(filename); err != nil && !os.IsNotExist(err) {
+			http.Error(w, fmt.Sprintf("Failed to remove task: %v", err), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "deleted", "fileName": filename})
+		return
+	}
+
+	if r.Method == http.MethodPost && len(parts) >= 2 && parts[1] == "priority" {
+		var body struct {
+			Priority api.TaskPriority `json:"priority"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Priority == "" {
+			http.Error(w, "Invalid JSON body, priority required", http.StatusBadRequest)
+			return
+		}
+
+		if err := s.queueMgr.UpdateTaskPriority(filename, body.Priority); err != nil {
+			http.Error(w, fmt.Sprintf("Failed to update priority: %v", err), http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "updated", "priority": string(body.Priority), "fileName": filename})
+		return
+	}
+
+	http.Error(w, "Not found", http.StatusNotFound)
 }
 
 // githubUsageEvery is how often the watch logs its GitHub usage.

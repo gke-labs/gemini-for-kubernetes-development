@@ -16,13 +16,15 @@ type Server struct {
 	Auth       *auth.Authenticator
 	// ACPD reaches sandboxes' agent sessions, over a port-forward to the
 	// daemon's /v1/sessions. Nil reaches none.
-	ACPD *podacpd.Dialer
+	ACPD        *podacpd.Dialer
+	watchClient overseerWatchFetcher
 }
 
 func NewServer(manager *k8s.Manager, authenticator *auth.Authenticator) *Server {
 	return &Server{
-		K8sManager: manager,
-		Auth:       authenticator,
+		K8sManager:  manager,
+		Auth:        authenticator,
+		watchClient: newOverseerWatchClient(nil),
 	}
 }
 
@@ -118,6 +120,7 @@ func (s *Server) RegisterRoutes(router *gin.Engine) {
 		{
 			overseer.GET("/:name", s.getOverseer)
 			overseer.GET("/:name/work", s.getOverseerWork)
+			overseer.GET("/:name/workers-graph", s.getOverseerWorkersGraph)
 			overseer.GET("/:name/logs", s.getOverseerLogs)
 			overseer.GET("/:name/queue", s.getOverseerQueue)
 			overseer.GET("/:name/status", s.getOverseerStatus)
