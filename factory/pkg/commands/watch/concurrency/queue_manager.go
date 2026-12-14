@@ -64,10 +64,9 @@ type TaskQueueManager struct {
 	runs       map[string][]api.EndedRun
 	runsLoaded bool
 
-	// depthMu guards depthSamples, a bounded in-memory ring buffer of live
-	// active/queued counts recorded at the end of dispatch cycles.
-	depthMu      sync.Mutex
-	depthSamples []depthSample
+	// timeline records bounded depth snapshots and computes bucketed worker
+	// histories from journal.jsonl + live processing tasks.
+	timeline *TimelineStore
 }
 
 // runsKeptFor is how far back RunsSince can count: the give-up it serves
@@ -120,6 +119,7 @@ func NewTaskQueueManager(cfg TaskQueueManagerConfig) *TaskQueueManager {
 		processedLogDir:  processedLogDir,
 		queueDir:         cfg.QueueDir,
 		dryRun:           cfg.DryRun,
+		timeline:         NewTimelineStore(cfg.QueueDir),
 	}
 }
 
@@ -1061,4 +1061,40 @@ func runStart(startedAt, fallback time.Time) time.Time {
 		return fallback
 	}
 	return startedAt
+}
+
+// RecordDepthSnapshot appends a live active/queued worker depth observation to
+// the queue's timeline store.
+func (m *TaskQueueManager) RecordDepthSnapshot(active, queued int, at time.Time) {
+	if m == nil {
+		return
+	}
+	m.timeline.RecordDepth(active, queued, at)
+}
+
+// BuildTimeline aggregates historical worker concurrency, completions,
+// failures, engine-unavailable outages, and drops across [now-window, now].
+// Live processing tasks are snapshotted before reading journal.jsonl so a task
+// finishing mid-call cannot fall through the gap between memory and disk.
+func (m *TaskQueueManager) BuildTimeline(now time.Time, windowLabel string, window, bucket time.Duration, maxPending int) api.WorkerTimeline {
+	if m == nil {
+		return NewTimelineStore("").BuildTimeline(now, windowLabel, window, bucket, maxPending, nil, 0)
+	}
+	liveTasks, pendingCount := m.snapshotLiveTasks()
+	return m.timeline.BuildTimeline(now, windowLabel, window, bucket, maxPending, liveTasks, pendingCount)
+}
+
+func (m *TaskQueueManager) snapshotLiveTasks() ([]LiveTask, int) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	live := make([]LiveTask, 0, len(m.processing))
+	for fn, t := range m.processing {
+		live = append(live, LiveTask{
+			TaskID:     strings.TrimSuffix(fn, ".yaml"),
+			StartedAt:  t.StartedAt,
+			EnqueuedAt: t.EnqueuedAt,
+		})
+	}
+	return live, m.incoming.Len()
 }

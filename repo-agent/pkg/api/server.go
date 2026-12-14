@@ -16,13 +16,15 @@ type Server struct {
 	Auth       *auth.Authenticator
 	// ACPD reaches sandboxes' agent sessions, over a port-forward to the
 	// daemon's /v1/sessions. Nil reaches none.
-	ACPD *podacpd.Dialer
+	ACPD        *podacpd.Dialer
+	watchClient overseerWatchFetcher
 }
 
 func NewServer(manager *k8s.Manager, authenticator *auth.Authenticator) *Server {
 	return &Server{
-		K8sManager: manager,
-		Auth:       authenticator,
+		K8sManager:  manager,
+		Auth:        authenticator,
+		watchClient: newOverseerWatchClient(nil),
 	}
 }
 

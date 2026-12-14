@@ -298,9 +298,25 @@ const Overseer = ({ namespace: userNamespace }) => {
         const nextHash = activeTab && activeTab !== 'work'
             ? `#/overseers/${activeOverseerName}/${activeTab}`
             : `#/overseers/${activeOverseerName}`;
-        window.history.replaceState(null, '', nextHash);
+        if (window.location.hash !== nextHash) {
+            window.history.replaceState(null, '', nextHash);
+        }
         try { localStorage.setItem(OVERSEER_KEY, activeOverseerName); } catch (e) { /* private mode */ }
     }, [activeOverseerName, activeTab]);
+
+    // Sync active overseer and sub-tab when the user navigates via browser
+    // Back/Forward or edits the URL hash directly.
+    useEffect(() => {
+        const onHashChange = () => {
+            const route = overseerRoute();
+            if (!route) return;
+            setActiveTab(route.tab);
+            const match = overseers.find(o => o.metadata?.name === route.name);
+            if (match) setActiveOverseer(match);
+        };
+        window.addEventListener('hashchange', onHashChange);
+        return () => window.removeEventListener('hashchange', onHashChange);
+    }, [overseers]);
 
     const isOverseerInUpgradeMode = (overseer) => {
         if (!overseer) return false;

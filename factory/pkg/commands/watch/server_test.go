@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,67 +164,67 @@ func TestQueueHTTPServerServesTheRulesSummary(t *testing.T) {
 }
 
 func TestQueueHTTPServerServesDispatcherAndTimeline(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	newHandler := func(t *testing.T) http.Handler {
+		t.Helper()
+		mgr := concurrency.NewTaskQueueManager(concurrency.TaskQueueManagerConfig{QueueDir: t.TempDir()})
+		locks := concurrency.NewSandboxLockRegistry()
+		locks.TryAcquire("fix-kcc-42", "task-issue-42-rule-fix.yaml")
+		disp := dispatcher.New(dispatcher.Config{MaxPending: 25, MaxActions: 10}, dispatcher.Deps{
+			Queue:        mgr,
+			SandboxLocks: locks,
+		})
+		return newQueueHTTPServer(mgr, disp, nil).handler()
 	}
-	addr := listener.Addr().String()
-	_ = listener.Close()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	t.Run("GET /api/v1/queue includes dispatcher status", func(t *testing.T) {
+		h := newHandler(t)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/queue", nil)
 
-	mgr := concurrency.NewTaskQueueManager(concurrency.TaskQueueManagerConfig{QueueDir: t.TempDir()})
-	locks := concurrency.NewSandboxLockRegistry()
-	locks.TryAcquire("fix-kcc-42", "task-issue-42-rule-fix.yaml")
-	disp := dispatcher.New(dispatcher.Config{MaxPending: 25, MaxActions: 10}, dispatcher.Deps{
-		Queue:        mgr,
-		SandboxLocks: locks,
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		var got struct {
+			Dispatcher *api.DispatcherStatus `json:"dispatcher"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Dispatcher == nil || got.Dispatcher.MaxPending != 25 || got.Dispatcher.ActiveLeases["fix-kcc-42"] != "task-issue-42-rule-fix.yaml" {
+			t.Fatalf("unexpected dispatcher status: %+v", got.Dispatcher)
+		}
 	})
 
-	go startQueueHTTPServer(ctx, mgr, disp, addr, nil)
-	time.Sleep(100 * time.Millisecond)
+	t.Run("GET /api/v1/timeline?window=6h returns 24 15-minute buckets", func(t *testing.T) {
+		h := newHandler(t)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/timeline?window=6h", nil)
 
-	// 1. GET /api/v1/queue includes dispatcher status
-	qResp, err := http.Get(fmt.Sprintf("http://%s/api/v1/queue", addr))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer qResp.Body.Close()
-	var gotQ struct {
-		Dispatcher *api.DispatcherStatus `json:"dispatcher"`
-	}
-	if err := json.NewDecoder(qResp.Body).Decode(&gotQ); err != nil {
-		t.Fatal(err)
-	}
-	if gotQ.Dispatcher == nil || gotQ.Dispatcher.MaxPending != 25 || gotQ.Dispatcher.ActiveLeases["fix-kcc-42"] != "task-issue-42-rule-fix.yaml" {
-		t.Fatalf("unexpected dispatcher status: %+v", gotQ.Dispatcher)
-	}
+		h.ServeHTTP(rec, req)
 
-	// 2. GET /api/v1/timeline?window=6h returns 24 15-minute buckets
-	tlResp, err := http.Get(fmt.Sprintf("http://%s/api/v1/timeline?window=6h", addr))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tlResp.Body.Close()
-	if tlResp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200, got %d", tlResp.StatusCode)
-	}
-	var gotTL api.WorkerTimeline
-	if err := json.NewDecoder(tlResp.Body).Decode(&gotTL); err != nil {
-		t.Fatal(err)
-	}
-	if gotTL.Window != "6h" || gotTL.BucketSeconds != 900 || len(gotTL.Points) != 24 || gotTL.MaxPending != 25 {
-		t.Fatalf("unexpected timeline: window=%s bucket=%d len=%d maxPending=%d", gotTL.Window, gotTL.BucketSeconds, len(gotTL.Points), gotTL.MaxPending)
-	}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		var got api.WorkerTimeline
+		if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Window != "6h" || got.BucketSeconds != 900 || len(got.Points) != 24 || got.MaxPending != 25 {
+			t.Fatalf("unexpected timeline: window=%s bucket=%d len=%d maxPending=%d", got.Window, got.BucketSeconds, len(got.Points), got.MaxPending)
+		}
+	})
 
-	// 3. Invalid window rejected with 400
-	badResp, err := http.Get(fmt.Sprintf("http://%s/api/v1/timeline?window=999h", addr))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = badResp.Body.Close()
-	if badResp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid window, got %d", badResp.StatusCode)
-	}
+	t.Run("GET /api/v1/timeline rejects invalid window with 400", func(t *testing.T) {
+		h := newHandler(t)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/timeline?window=999h", nil)
+
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", rec.Code)
+		}
+	})
 }

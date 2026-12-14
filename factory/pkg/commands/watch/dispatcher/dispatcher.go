@@ -154,11 +154,64 @@ type Dispatcher struct {
 	backoffUntil time.Time
 	backoffStep  time.Duration
 
-	// statusMu guards the latest dispatch cycle snapshot surfaced via Status.
-	statusMu          sync.RWMutex
-	lastDispatchAt    time.Time
-	cycleHaltedReason string
-	blockedTasks      map[string]string
+	// status records the latest dispatch cycle outcome surfaced via Status.
+	status *statusTracker
+}
+
+// New constructs a Dispatcher from its configuration and dependencies.
+func New(cfg Config, deps Deps) *Dispatcher {
+	if cfg.Interval <= 0 {
+		cfg.Interval = DefaultInterval
+	}
+	locks := deps.SandboxLocks
+	if locks == nil {
+		locks = concurrency.NewSandboxLockRegistry()
+	}
+	return &Dispatcher{
+		cfg:          cfg,
+		queue:        deps.Queue,
+		sandboxLocks: locks,
+		sandboxes:    deps.Sandboxes,
+		coordinator:  deps.Coordinator,
+		runner:       deps.Runner,
+		ephemeral:    deps.Ephemeral,
+		status:       newStatusTracker(),
+	}
+}
+
+// Status returns a snapshot of the dispatcher's live capacity, backoff/drain
+// gates, active sandbox leases, and per-task skip reasons from the last cycle.
+func (d *Dispatcher) Status(now time.Time) api.DispatcherStatus {
+	if d == nil {
+		return api.DispatcherStatus{}
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	drainMode := false
+	pendingCount, liveProcessing := 0, 0
+	if d.queue != nil {
+		drainMode = d.queue.IsDrainMode()
+		pendingCount, liveProcessing, _ = d.queue.GetCounts()
+	}
+	activeLeases := d.sandboxLocks.Snapshot()
+
+	d.backoffMu.Lock()
+	backoffUntil, backoffStep := d.backoffUntil, d.backoffStep
+	d.backoffMu.Unlock()
+
+	return d.status.snapshot(
+		now,
+		d.cfg.MaxPending,
+		d.cfg.MaxActions,
+		drainMode,
+		backoffUntil,
+		backoffStep,
+		activeLeases,
+		liveProcessing,
+		pendingCount,
+	)
 }
 
 // The engine backoff's first and longest waits.
@@ -196,66 +249,6 @@ func (d *Dispatcher) engineBackedOff(now time.Time) (time.Time, bool) {
 	d.backoffMu.Lock()
 	defer d.backoffMu.Unlock()
 	return d.backoffUntil, now.Before(d.backoffUntil)
-}
-
-// Status returns a snapshot of the dispatcher's live capacity, backoff/drain
-// gates, active sandbox leases, and per-task skip reasons from the last cycle.
-func (d *Dispatcher) Status(now time.Time) api.DispatcherStatus {
-	if d == nil {
-		return api.DispatcherStatus{}
-	}
-	if now.IsZero() {
-		now = time.Now()
-	}
-
-	st := api.DispatcherStatus{
-		MaxPending: d.cfg.MaxPending,
-		MaxActions: d.cfg.MaxActions,
-	}
-	if d.queue != nil {
-		st.DrainMode = d.queue.IsDrainMode()
-	}
-	if d.sandboxLocks != nil {
-		st.ActiveLeases = d.sandboxLocks.Snapshot()
-	}
-
-	d.backoffMu.Lock()
-	if now.Before(d.backoffUntil) {
-		st.EngineBackoffUntil = d.backoffUntil.UTC().Format(time.RFC3339)
-		st.EngineBackoffStepSeconds = int(d.backoffStep.Seconds())
-	}
-	d.backoffMu.Unlock()
-
-	d.statusMu.RLock()
-	if !d.lastDispatchAt.IsZero() {
-		st.LastDispatchAt = d.lastDispatchAt.UTC().Format(time.RFC3339)
-	}
-	st.CycleHaltedReason = d.cycleHaltedReason
-	if len(d.blockedTasks) > 0 {
-		st.BlockedTasks = make(map[string]string, len(d.blockedTasks))
-		for k, v := range d.blockedTasks {
-			st.BlockedTasks[k] = v
-		}
-	}
-	d.statusMu.RUnlock()
-
-	return st
-}
-
-// New constructs a Dispatcher from its configuration and dependencies.
-func New(cfg Config, deps Deps) *Dispatcher {
-	if cfg.Interval <= 0 {
-		cfg.Interval = DefaultInterval
-	}
-	return &Dispatcher{
-		cfg:          cfg,
-		queue:        deps.Queue,
-		sandboxLocks: deps.SandboxLocks,
-		sandboxes:    deps.Sandboxes,
-		coordinator:  deps.Coordinator,
-		runner:       deps.Runner,
-		ephemeral:    deps.Ephemeral,
-	}
 }
 
 // Run executes the dispatch loop until ctx is cancelled.
@@ -374,23 +367,7 @@ func (d *Dispatcher) DispatchOnce(ctx context.Context) {
 	countedRunning := false
 
 	defer func() {
-		for _, fn := range releasedTasks {
-			_ = d.queue.ReleaseTask(fn)
-		}
-		now := time.Now()
-		d.statusMu.Lock()
-		d.lastDispatchAt = now
-		d.cycleHaltedReason = cycleHalted
-		if len(blockedInCycle) > 0 {
-			d.blockedTasks = blockedInCycle
-		} else {
-			d.blockedTasks = nil
-		}
-		d.statusMu.Unlock()
-
-		pendingCount, filesInProcessing, _ := d.queue.GetCounts()
-		activeCount := max(runningCount, filesInProcessing)
-		d.queue.RecordDepthSnapshot(activeCount, pendingCount, now)
+		d.finishCycle(releasedTasks, cycleHalted, blockedInCycle, runningCount)
 	}()
 
 	for {
@@ -410,8 +387,11 @@ func (d *Dispatcher) DispatchOnce(ctx context.Context) {
 			klog.Infof("Not starting tasks until %s: the engine could not serve a run (its model at capacity)", until.UTC().Format(time.TimeOnly))
 			return
 		}
+		pendingCount, filesInProcessing, _ := d.queue.GetCounts()
 		if actionsTaken >= d.cfg.MaxActions {
-			cycleHalted = "max-actions"
+			if pendingCount > 0 {
+				cycleHalted = "max-actions"
+			}
 			fmt.Printf("Reached maximum actions limit (%d) for this cycle. Stopping execution.\n", d.cfg.MaxActions)
 			return
 		}
@@ -424,11 +404,12 @@ func (d *Dispatcher) DispatchOnce(ctx context.Context) {
 			}
 			countedRunning = true
 		}
-		_, filesInProcessing, _ := d.queue.GetCounts()
 		activeCount := max(runningCount, filesInProcessing)
 
 		if activeCount >= d.cfg.MaxPending {
-			cycleHalted = "max-pending"
+			if pendingCount > 0 {
+				cycleHalted = "max-pending"
+			}
 			fmt.Printf("Reached maximum pending sandboxes limit (%d). Skipping remaining queue items.\n", d.cfg.MaxPending)
 			return
 		}
@@ -455,7 +436,9 @@ func (d *Dispatcher) DispatchOnce(ctx context.Context) {
 			}
 		}
 		if dispatched {
-			activeSandboxesInCycle[sandboxName] = true
+			if sandboxName != "" {
+				activeSandboxesInCycle[sandboxName] = true
+			}
 			actionsTaken++
 			if !d.cfg.DryRun {
 				runningCount++
@@ -464,12 +447,23 @@ func (d *Dispatcher) DispatchOnce(ctx context.Context) {
 	}
 }
 
+func (d *Dispatcher) finishCycle(releasedTasks []string, cycleHalted string, blockedInCycle map[string]string, runningCount int) {
+	for _, fn := range releasedTasks {
+		_ = d.queue.ReleaseTask(fn)
+	}
+	now := time.Now()
+	pendingCount, filesInProcessing, _ := d.queue.GetCounts()
+	activeCount := max(runningCount, filesInProcessing)
+	d.status.recordCycle(now, cycleHalted, blockedInCycle, activeCount, filesInProcessing)
+	d.queue.RecordDepthSnapshot(activeCount, pendingCount, now)
+}
+
 // dispatchTask validates a single claimed task and, if it is eligible, starts a
 // worker goroutine for it. It reports whether the task counted as an action for
 // this cycle, whether the claimed task must be returned to the incoming queue,
 // and an optional machine-readable reason when skipped and requeued.
 func (d *Dispatcher) dispatchTask(ctx context.Context, filename string, task *api.QueueTask, sandboxName string, activeSandboxesInCycle map[string]bool) (dispatched, requeue bool, skipReason string) {
-	if activeSandboxesInCycle[sandboxName] || d.sandboxLocks.IsBusy(sandboxName) {
+	if sandboxName != "" && (activeSandboxesInCycle[sandboxName] || d.sandboxLocks.IsBusy(sandboxName)) {
 		klog.Infof("Skipping task %s because sandbox %s is already scheduled or busy.", filename, sandboxName)
 		return false, true, "sandbox-busy:" + sandboxName
 	}
@@ -658,4 +652,13 @@ func (d *Dispatcher) suspendChoreSandbox(ctx context.Context, taskFilename, sand
 	if err := d.sandboxes.Suspend(ctx, sandboxName); err != nil {
 		klog.Warningf("Failed to suspend sandbox '%s' after agent chore task %s: %v", sandboxName, taskFilename, err)
 	}
+}
+
+// MaxPending returns the configured concurrent worker cap without acquiring
+// runtime status locks.
+func (d *Dispatcher) MaxPending() int {
+	if d == nil {
+		return 0
+	}
+	return d.cfg.MaxPending
 }

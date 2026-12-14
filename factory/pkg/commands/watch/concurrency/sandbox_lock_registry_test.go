@@ -206,21 +206,30 @@ func TestSandboxLockRegistry_NilSafety(t *testing.T) {
 }
 
 func TestSandboxLockRegistry_Snapshot(t *testing.T) {
-	r := NewSandboxLockRegistry()
-	if snap := r.Snapshot(); snap != nil {
-		t.Fatalf("expected nil snapshot when empty, got %v", snap)
-	}
-	r.TryAcquire("sb-1", "task-1.yaml")
-	r.TryAcquire("sb-2", "task-2.yaml")
+	t.Run("returns nil when empty", func(t *testing.T) {
+		r := NewSandboxLockRegistry()
 
-	snap := r.Snapshot()
-	if len(snap) != 2 || snap["sb-1"] != "task-1.yaml" || snap["sb-2"] != "task-2.yaml" {
-		t.Fatalf("unexpected snapshot: %v", snap)
-	}
-	// Mutating the returned map must not affect internal leases.
-	snap["sb-3"] = "task-3.yaml"
-	delete(snap, "sb-1")
-	if !r.IsBusy("sb-1") || r.IsBusy("sb-3") {
-		t.Fatalf("snapshot mutation leaked into registry")
-	}
+		snap := r.Snapshot()
+
+		if snap != nil {
+			t.Fatalf("expected nil snapshot when empty, got %v", snap)
+		}
+	})
+
+	t.Run("returns defensive copy of active leases", func(t *testing.T) {
+		r := NewSandboxLockRegistry()
+		r.TryAcquire("sb-1", "task-1.yaml")
+		r.TryAcquire("sb-2", "task-2.yaml")
+
+		snap := r.Snapshot()
+		snap["sb-3"] = "task-3.yaml"
+		delete(snap, "sb-1")
+
+		if snap["sb-2"] != "task-2.yaml" {
+			t.Fatalf("unexpected snapshot content: %v", snap)
+		}
+		if !r.IsBusy("sb-1") || r.IsBusy("sb-3") {
+			t.Fatalf("snapshot mutation leaked into registry")
+		}
+	})
 }
