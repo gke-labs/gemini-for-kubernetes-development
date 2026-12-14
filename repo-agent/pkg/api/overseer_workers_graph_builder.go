@@ -867,7 +867,6 @@ func (bc *graphBuildContext) buildUnattachedChoreNodes(q *QueueResponse, workIte
 				Group:     resolveRecipeGroup(rec),
 				Bot:       t.Assignee,
 				Role:      bc.botToRole[strings.ToLower(t.Assignee)],
-				Engine:    "gemini",
 				Priority:  t.Priority,
 				Rank:      t.Rank,
 				StartedAt: t.StartedAt,

@@ -52,13 +52,12 @@ func TestBlockerClassifier_Aggregate(t *testing.T) {
 
 		buckets, reasons := classifier.aggregate(workers)
 
-		if len(buckets) != 4 {
-			t.Fatalf("expected 4 buckets, got %d", len(buckets))
+		if len(buckets) != 3 {
+			t.Fatalf("expected 3 blocked buckets (excluding pod_starting), got %d: %+v", len(buckets), buckets)
 		}
-		if buckets[0].Category != "pod_unschedulable" || buckets[2].Category != "custom_a" || buckets[3].Category != "custom_b" {
+		if buckets[0].Category != "pod_unschedulable" || buckets[1].Category != "custom_a" || buckets[2].Category != "custom_b" {
 			t.Errorf("unexpected bucket order: %+v", buckets)
 		}
-		// pod_starting is starting (not blocked), so excluded from topReasons.
 		if len(reasons) != 3 || reasons[1].Category != "custom_a" || reasons[2].Category != "custom_b" {
 			t.Errorf("unexpected top reasons: %+v", reasons)
 		}

@@ -15,7 +15,7 @@ func TestStatusTracker_Snapshot(t *testing.T) {
 		now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 		inputBlocked := map[string]string{"task-1.yaml": "sandbox-busy:sb-1"}
 
-		tracker.recordCycle(now, "max-pending", inputBlocked, 10, 10)
+		tracker.recordCycle(now, "max-pending", inputBlocked, 10, 10, 10, true)
 		inputBlocked["task-2.yaml"] = "mutated"
 		st := tracker.snapshot(now, 10, 5, false, time.Time{}, 0, map[string]string{"sb-1": "task-0.yaml"}, 10, 2)
 
@@ -32,10 +32,10 @@ func TestStatusTracker_Snapshot(t *testing.T) {
 		now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 		expired := now.Add(-1 * time.Minute)
 
-		tracker.recordCycle(now.Add(-5*time.Minute), "engine-backoff", nil, 0, 0)
+		tracker.recordCycle(now.Add(-5*time.Minute), "engine-backoff", nil, 0, 0, 0, false)
 		stBackoff := tracker.snapshot(now, 10, 10, false, expired, 5*time.Minute, nil, 0, 3)
 
-		tracker.recordCycle(now.Add(-1*time.Minute), "drain-mode", nil, 0, 0)
+		tracker.recordCycle(now.Add(-1*time.Minute), "drain-mode", nil, 0, 0, 0, false)
 		stDrain := tracker.snapshot(now, 10, 10, false, time.Time{}, 0, nil, 0, 3)
 
 		if stBackoff.CycleHaltedReason != "" || stBackoff.EngineBackoffUntil != "" {
@@ -49,7 +49,7 @@ func TestStatusTracker_Snapshot(t *testing.T) {
 	t.Run("clears stale max-pending when queue drains or slots free up", func(t *testing.T) {
 		tracker := newStatusTracker()
 		now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
-		tracker.recordCycle(now, "max-pending", nil, 10, 10)
+		tracker.recordCycle(now, "max-pending", nil, 10, 10, 10, true)
 
 		stEmptyQueue := tracker.snapshot(now, 10, 10, false, time.Time{}, 0, nil, 10, 0)
 		stFreedSlot := tracker.snapshot(now, 10, 10, false, time.Time{}, 0, nil, 7, 2)
@@ -151,6 +151,34 @@ func TestDispatcherStatus_BlockedAndHaltedReasons(t *testing.T) {
 		}
 		if st.EngineBackoffUntil == "" || st.EngineBackoffStepSeconds != int(engineBackoffFirst.Seconds()) {
 			t.Errorf("unexpected backoff fields: %+v", st)
+		}
+	})
+
+	t.Run("skips depth snapshot on canceled context and preserves last running count on drain-mode", func(t *testing.T) {
+		d, q, sbs, _, _ := testDispatcher(t, t.TempDir(), func(cfg *Config, _ *Deps) {
+			cfg.MaxPending = 10
+			cfg.MaxActions = 10
+		})
+		sbs.runningCount = 4
+		d.DispatchOnce(context.Background())
+
+		// Cancelled cycle must not record a depth sample or overwrite LastDispatchAt.
+		beforeCancel := d.Status(time.Now()).LastDispatchAt
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		d.DispatchOnce(canceledCtx)
+		afterCancel := d.Status(time.Now()).LastDispatchAt
+
+		// Drain mode returns before CountRunningTasks; snapshot should preserve lastRunningCount (4).
+		t.Setenv("FACTORY_DRAIN", "true")
+		d.DispatchOnce(context.Background())
+		tl := q.BuildTimeline(time.Now(), "1h", time.Hour, time.Hour, 10)
+
+		if afterCancel != beforeCancel {
+			t.Errorf("canceled cycle overwrote LastDispatchAt: before=%q after=%q", beforeCancel, afterCancel)
+		}
+		if len(tl.Points) != 1 || tl.Points[0].ActivePeak != 4 {
+			t.Errorf("expected preserved ActivePeak=4 during drain-mode, got %+v", tl.Points)
 		}
 	})
 }

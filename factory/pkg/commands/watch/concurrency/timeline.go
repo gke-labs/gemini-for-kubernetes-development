@@ -3,6 +3,8 @@ package concurrency
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -28,19 +30,31 @@ type depthSample struct {
 	Queued int
 }
 
+type cachedJournalEvent struct {
+	taskID            string
+	event             string
+	ts                time.Time
+	start             time.Time
+	end               time.Time
+	engineUnavailable bool
+}
+
 type taskInterval struct {
 	start time.Time
 	end   time.Time
 }
 
-// TimelineStore retains bounded live depth snapshots in memory and builds
-// bucketed worker timelines by combining them with journal.jsonl and live
-// processing tasks.
+// TimelineStore retains bounded live depth snapshots and an incremental 7-day
+// cache of journal.jsonl events so polling GET /api/v1/timeline never rescans
+// the entire append-only journal from byte 0.
 type TimelineStore struct {
 	queueDir string
 
-	mu      sync.Mutex
-	samples []depthSample
+	mu            sync.Mutex
+	samples       []depthSample
+	journalOffset int64
+	journalRead   bool
+	journalEvents []cachedJournalEvent
 }
 
 // NewTimelineStore creates a TimelineStore reading journal.jsonl from queueDir.
@@ -88,10 +102,11 @@ func (s *TimelineStore) BuildTimeline(
 ) api.WorkerTimeline {
 	now, bucket, startAligned, endAligned, points := initTimelineBuckets(now, window, bucket)
 
-	intervals, endedKeys, hasJournal := s.readJournal(startAligned, endAligned, bucket, points)
+	events, samples, hasJournal := s.snapshotState(now)
+	intervals, endedKeys := applyJournalEvents(events, startAligned, endAligned, bucket, points)
 	intervals = appendLiveTaskIntervals(intervals, liveTasks, endedKeys, now, startAligned, endAligned)
 	applyCurrentDepth(points, now, startAligned, endAligned, bucket, len(liveTasks), pendingCount)
-	s.mergeDepthSamples(points, startAligned, endAligned, bucket)
+	mergeDepthSamples(samples, points, startAligned, endAligned, bucket)
 	applyPeakConcurrency(points, intervals, startAligned, bucket)
 
 	source := "memory"
@@ -134,103 +149,193 @@ func initTimelineBuckets(now time.Time, window, bucket time.Duration) (time.Time
 	return now, bucket, startAligned, endAligned, points
 }
 
-func (s *TimelineStore) readJournal(
-	startAligned, endAligned time.Time,
-	bucket time.Duration,
-	points []api.TimelinePoint,
-) ([]taskInterval, map[string]bool, bool) {
+// maxJournalRetention bounds the in-memory journal cache to the largest
+// supported timeline window (7d) plus one 6h bucket margin for alignment.
+const maxJournalRetention = 7*24*time.Hour + 6*time.Hour
+
+func (s *TimelineStore) snapshotState(now time.Time) ([]cachedJournalEvent, []depthSample, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	hasJournal := s.syncJournalLocked(now)
+	events := make([]cachedJournalEvent, len(s.journalEvents))
+	copy(events, s.journalEvents)
+	samples := make([]depthSample, len(s.samples))
+	copy(samples, s.samples)
+	return events, samples, hasJournal
+}
+
+// syncJournalLocked incrementally reads only new newline-terminated records
+// appended to journal.jsonl since s.journalOffset and prunes events older than
+// maxJournalRetention relative to now.
+func (s *TimelineStore) syncJournalLocked(now time.Time) bool {
 	if s.queueDir == "" {
-		return nil, nil, false
+		return false
 	}
 	journalPath := filepath.Join(s.queueDir, "journal.jsonl")
+	info, err := os.Stat(journalPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			s.journalOffset = 0
+			s.journalRead = false
+			s.journalEvents = nil
+			return false
+		}
+		klog.Warningf("Stat timeline journal %s: %v", journalPath, err)
+		return s.journalRead
+	}
+
+	if info.Size() < s.journalOffset {
+		// Journal was truncated or replaced; re-read from byte 0.
+		s.journalOffset = 0
+		s.journalEvents = nil
+	}
+
+	cutoff := now.Add(-maxJournalRetention)
+	if info.Size() > s.journalOffset || !s.journalRead {
+		if err := s.readNewJournalBytesLocked(journalPath, cutoff); err != nil {
+			klog.Warningf("Reading timeline journal %s: %v", journalPath, err)
+		} else {
+			s.journalRead = true
+		}
+	}
+
+	s.pruneJournalEventsLocked(cutoff)
+	return s.journalRead
+}
+
+func (s *TimelineStore) readNewJournalBytesLocked(journalPath string, cutoff time.Time) error {
 	f, err := os.Open(journalPath)
 	if err != nil {
-		return nil, nil, false
+		return err
 	}
 	defer f.Close()
 
-	var intervals []taskInterval
-	endedKeys := make(map[string]bool)
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		var je api.JournalEvent
-		if json.Unmarshal(scanner.Bytes(), &je) != nil {
-			continue
-		}
-		if iv, ok := recordJournalEvent(je, startAligned, endAligned, bucket, points, endedKeys); ok {
-			intervals = append(intervals, iv)
+	if s.journalOffset > 0 {
+		if _, err := f.Seek(s.journalOffset, io.SeekStart); err != nil {
+			return err
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		klog.Warningf("Reading timeline journal %s: %v", journalPath, err)
+
+	reader := bufio.NewReaderSize(f, 64*1024)
+	for {
+		line, err := reader.ReadBytes('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		// Only advance past complete newline-terminated lines so a line
+		// mid-write without a trailing '\n' is picked up cleanly next poll.
+		if errors.Is(err, io.EOF) && (len(line) == 0 || line[len(line)-1] != '\n') {
+			break
+		}
+		s.journalOffset += int64(len(line))
+		if ev, ok := parseJournalLine(line, cutoff); ok {
+			s.journalEvents = append(s.journalEvents, ev)
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
 	}
-	return intervals, endedKeys, true
+	return nil
 }
 
-func recordJournalEvent(
-	je api.JournalEvent,
-	startAligned, endAligned time.Time,
-	bucket time.Duration,
-	points []api.TimelinePoint,
-	endedKeys map[string]bool,
-) (taskInterval, bool) {
+func parseJournalLine(line []byte, cutoff time.Time) (cachedJournalEvent, bool) {
+	var je api.JournalEvent
+	if json.Unmarshal(line, &je) != nil {
+		return cachedJournalEvent{}, false
+	}
+	if je.Event != string(api.StatusCompleted) && je.Event != string(api.StatusFailed) && je.Event != "Dropped" {
+		return cachedJournalEvent{}, false
+	}
 	ts := je.Timestamp.UTC()
 	if !je.CompletedAt.IsZero() {
 		ts = je.CompletedAt.UTC()
 	}
-	if ts.IsZero() {
-		return taskInterval{}, false
+	if ts.IsZero() || ts.Before(cutoff) {
+		return cachedJournalEvent{}, false
 	}
-
-	idx := timelineBucketIndex(ts, startAligned, endAligned, bucket, len(points))
-	switch je.Event {
-	case string(api.StatusCompleted):
-		if idx >= 0 {
-			points[idx].Completed++
-		}
-		return endedTaskInterval(je, ts, startAligned, endAligned, endedKeys)
-	case string(api.StatusFailed):
-		if idx >= 0 {
-			if je.EngineUnavailable {
-				points[idx].EngineUnavailable++
+	ev := cachedJournalEvent{
+		taskID:            je.TaskID,
+		event:             je.Event,
+		ts:                ts,
+		engineUnavailable: je.EngineUnavailable,
+	}
+	if je.Event == string(api.StatusCompleted) || je.Event == string(api.StatusFailed) {
+		start := je.StartedAt.UTC()
+		if start.IsZero() {
+			if je.DurationSecond > 0 {
+				start = ts.Add(-time.Duration(je.DurationSecond * float64(time.Second)))
 			} else {
-				points[idx].Failed++
+				start = ts
 			}
 		}
-		return endedTaskInterval(je, ts, startAligned, endAligned, endedKeys)
-	case "Dropped":
-		if idx >= 0 {
-			points[idx].Dropped++
+		if start.After(ts) {
+			start = ts
 		}
+		ev.start = start
+		ev.end = ts
 	}
-	return taskInterval{}, false
+	return ev, true
 }
 
-func endedTaskInterval(
-	je api.JournalEvent,
-	end time.Time,
-	startAligned, endAligned time.Time,
-	endedKeys map[string]bool,
-) (taskInterval, bool) {
-	start := je.StartedAt.UTC()
-	if !start.IsZero() && je.TaskID != "" {
-		endedKeys[liveTaskKey(je.TaskID, start)] = true
+func (s *TimelineStore) pruneJournalEventsLocked(cutoff time.Time) {
+	if len(s.journalEvents) == 0 {
+		return
 	}
-	if start.IsZero() {
-		if je.DurationSecond > 0 {
-			start = end.Add(-time.Duration(je.DurationSecond * float64(time.Second)))
-		} else {
-			start = end
+	firstKeep := 0
+	for firstKeep < len(s.journalEvents) && s.journalEvents[firstKeep].ts.Before(cutoff) {
+		firstKeep++
+	}
+	if firstKeep == 0 {
+		return
+	}
+	kept := make([]cachedJournalEvent, len(s.journalEvents)-firstKeep)
+	copy(kept, s.journalEvents[firstKeep:])
+	s.journalEvents = kept
+}
+
+func applyJournalEvents(
+	events []cachedJournalEvent,
+	startAligned, endAligned time.Time,
+	bucket time.Duration,
+	points []api.TimelinePoint,
+) ([]taskInterval, map[string]bool) {
+	var intervals []taskInterval
+	endedKeys := make(map[string]bool)
+	for _, ev := range events {
+		idx := timelineBucketIndex(ev.ts, startAligned, endAligned, bucket, len(points))
+		switch ev.event {
+		case string(api.StatusCompleted):
+			if idx >= 0 {
+				points[idx].Completed++
+			}
+			if !ev.start.IsZero() && ev.taskID != "" {
+				endedKeys[liveTaskKey(ev.taskID, ev.start)] = true
+			}
+			if intervalOverlaps(ev.start, ev.end, startAligned, endAligned) {
+				intervals = append(intervals, taskInterval{start: ev.start, end: ev.end})
+			}
+		case string(api.StatusFailed):
+			if idx >= 0 {
+				if ev.engineUnavailable {
+					points[idx].EngineUnavailable++
+				} else {
+					points[idx].Failed++
+				}
+			}
+			if !ev.start.IsZero() && ev.taskID != "" {
+				endedKeys[liveTaskKey(ev.taskID, ev.start)] = true
+			}
+			if intervalOverlaps(ev.start, ev.end, startAligned, endAligned) {
+				intervals = append(intervals, taskInterval{start: ev.start, end: ev.end})
+			}
+		case "Dropped":
+			if idx >= 0 {
+				points[idx].Dropped++
+			}
 		}
 	}
-	if start.After(end) {
-		start = end
-	}
-	if !intervalOverlaps(start, end, startAligned, endAligned) {
-		return taskInterval{}, false
-	}
-	return taskInterval{start: start, end: end}, true
+	return intervals, endedKeys
 }
 
 func appendLiveTaskIntervals(
@@ -276,16 +381,12 @@ func applyCurrentDepth(
 	}
 }
 
-func (s *TimelineStore) mergeDepthSamples(
+func mergeDepthSamples(
+	samples []depthSample,
 	points []api.TimelinePoint,
 	startAligned, endAligned time.Time,
 	bucket time.Duration,
 ) {
-	s.mu.Lock()
-	samples := make([]depthSample, len(s.samples))
-	copy(samples, s.samples)
-	s.mu.Unlock()
-
 	for _, sample := range samples {
 		idx := timelineBucketIndex(sample.At, startAligned, endAligned, bucket, len(points))
 		if idx < 0 {

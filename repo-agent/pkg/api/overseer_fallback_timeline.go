@@ -64,7 +64,7 @@ func collectSessionIntervals(
 	var intervals []fallbackInterval
 	for _, it := range workItems {
 		for _, s := range it.Sessions {
-			st, en, ok := parseSessionBounds(s.StartedAt, s.EndedAt, now)
+			st, en, ok := parseSessionBounds(s.Status, s.StartedAt, s.EndedAt, now)
 			if !ok || !fallbackIntervalOverlaps(st, en, startAligned, endAligned) {
 				continue
 			}
@@ -82,9 +82,11 @@ func collectSessionIntervals(
 	return intervals
 }
 
-// parseSessionBounds parses StartedAt/EndedAt and supports classic tasks that
-// only recorded EndedAt (treated as a zero-duration point event at EndedAt).
-func parseSessionBounds(startedRaw, endedRaw string, now time.Time) (time.Time, time.Time, bool) {
+// parseSessionBounds parses StartedAt/EndedAt. Only live "running" sessions
+// extend to now when EndedAt is empty; ended sessions missing EndedAt collapse
+// to a point event at StartedAt, and classic sessions with only EndedAt collapse
+// to EndedAt.
+func parseSessionBounds(status, startedRaw, endedRaw string, now time.Time) (time.Time, time.Time, bool) {
 	st, stErr := time.Parse(time.RFC3339, startedRaw)
 	en, enErr := time.Parse(time.RFC3339, endedRaw)
 
@@ -92,7 +94,12 @@ func parseSessionBounds(startedRaw, endedRaw string, now time.Time) (time.Time, 
 	case stErr == nil && enErr == nil:
 		st, en = st.UTC(), en.UTC()
 	case stErr == nil:
-		st, en = st.UTC(), now
+		st = st.UTC()
+		if status == "running" {
+			en = now
+		} else {
+			en = st
+		}
 	case enErr == nil:
 		en = en.UTC()
 		st = en

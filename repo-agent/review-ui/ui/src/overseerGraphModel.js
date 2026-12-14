@@ -78,8 +78,10 @@ export function groupKeyForWorker(worker, groupBy) {
     return { key: 'unassigned', label: 'Unassigned / Pending', sublabel: '' };
   }
   if (groupBy === 'engine') {
-    const eng = worker.engine || 'gemini';
-    return { key: eng, label: eng.charAt(0).toUpperCase() + eng.slice(1), sublabel: '' };
+    if (worker.engine) {
+      return { key: worker.engine, label: worker.engine.charAt(0).toUpperCase() + worker.engine.slice(1), sublabel: '' };
+    }
+    return { key: 'unknown', label: 'Unknown / Pending', sublabel: '' };
   }
   const rec = worker.recipe || worker.group || 'task';
   return { key: rec, label: humanizeRecipe(rec), sublabel: '' };
@@ -313,24 +315,31 @@ function computeFittedRibbonHeights(edges, keyOf, nodeById) {
   return result;
 }
 
-// resolveSelectionIds dynamically maps a stable selection handle onto the
-// current poll's worker IDs so 10-second refreshes never show stale sets.
-export function resolveSelectionIds(selection, flowModel, data) {
-  if (!selection) return null;
+// resolveSelection dynamically maps a stable selection handle onto the current
+// poll's worker IDs and label so 10-second refreshes never show stale data.
+export function resolveSelection(selection, flowModel, data) {
+  if (!selection) return { ids: null, label: '' };
   if (selection.kind === 'node') {
     const node = flowModel.nodes.find(n => n.id === selection.id);
-    return node ? new Set(node.itemIds) : new Set();
+    return { ids: node ? new Set(node.itemIds) : new Set(), label: node ? node.label : selection.label };
   }
   if (selection.kind === 'edge') {
     const edge = flowModel.edges.find(e => e.id === selection.id);
-    return edge ? new Set(edge.itemIds) : new Set();
+    return {
+      ids: edge ? new Set(edge.itemIds) : new Set(),
+      label: edge ? `${edge.srcLabel} → ${edge.dstLabel}` : selection.label,
+    };
   }
   if (selection.kind === 'reason') {
     const reasons = (data && data.topReasons) || [];
     const match = reasons.find(r => r.category === selection.category && r.reason === selection.reason);
-    return match ? new Set(match.itemIds || []) : new Set();
+    return { ids: match ? new Set(match.itemIds || []) : new Set(), label: match ? match.reason : selection.label };
   }
-  return null;
+  return { ids: null, label: '' };
+}
+
+export function resolveSelectionIds(selection, flowModel, data) {
+  return resolveSelection(selection, flowModel, data).ids;
 }
 
 export function countInspectorTabs(workers) {

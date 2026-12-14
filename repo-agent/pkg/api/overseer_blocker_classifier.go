@@ -242,22 +242,21 @@ const (
 	maxTopBlockerReasons    = 10
 )
 
-// aggregate groups workers by blocker category and normalized root-cause reason
-// with deterministic ordering.
+// aggregate groups blocked workers by blocker category and normalized
+// root-cause reason with deterministic ordering so sum(buckets.Count) matches
+// capacity.blockedItems.
 func (c *blockerClassifier) aggregate(workers []WorkerNode) ([]BlockerBucket, []BlockerReasonSummary) {
 	byCat := make(map[string]*BlockerBucket)
 	seenSamples := make(map[string]map[string]bool)
 	byReason := make(map[string]*BlockerReasonSummary)
 
 	for _, w := range workers {
-		if w.BlockCategory == "" {
+		if w.State != "blocked" || w.BlockCategory == "" {
 			continue
 		}
 		meta := lookupBlockerMeta(w.BlockCategory, w.BlockLayer)
 		recordCategoryBucket(byCat, seenSamples, w, meta)
-		if w.State == "blocked" {
-			recordReasonSummary(byReason, w, meta)
-		}
+		recordReasonSummary(byReason, w, meta)
 	}
 
 	return sortBlockerBuckets(byCat), sortBlockerReasons(byReason)

@@ -365,14 +365,16 @@ func (d *Dispatcher) DispatchOnce(ctx context.Context) {
 	activeSandboxesInCycle := make(map[string]bool)
 	var runningCount int
 	countedRunning := false
+	canceled := false
 
 	defer func() {
-		d.finishCycle(releasedTasks, cycleHalted, blockedInCycle, runningCount)
+		d.finishCycle(releasedTasks, cycleHalted, blockedInCycle, runningCount, countedRunning, canceled)
 	}()
 
 	for {
 		select {
 		case <-ctx.Done():
+			canceled = true
 			return
 		default:
 		}
@@ -447,14 +449,25 @@ func (d *Dispatcher) DispatchOnce(ctx context.Context) {
 	}
 }
 
-func (d *Dispatcher) finishCycle(releasedTasks []string, cycleHalted string, blockedInCycle map[string]string, runningCount int) {
+func (d *Dispatcher) finishCycle(releasedTasks []string, cycleHalted string, blockedInCycle map[string]string, runningCount int, countedRunning, canceled bool) {
 	for _, fn := range releasedTasks {
 		_ = d.queue.ReleaseTask(fn)
 	}
+	if canceled {
+		// Do not record a partial depth sample or overwrite status when the
+		// cycle was aborted mid-flight by context cancellation.
+		return
+	}
 	now := time.Now()
 	pendingCount, filesInProcessing, _ := d.queue.GetCounts()
-	activeCount := max(runningCount, filesInProcessing)
-	d.status.recordCycle(now, cycleHalted, blockedInCycle, activeCount, filesInProcessing)
+	effectiveRunning := runningCount
+	if !countedRunning {
+		// Early return (e.g. drain-mode or engine-backoff) before CountRunningTasks:
+		// fall back to the last observed running sandbox count rather than zero.
+		effectiveRunning = d.status.lastKnownRunningCount()
+	}
+	activeCount := max(effectiveRunning, filesInProcessing)
+	d.status.recordCycle(now, cycleHalted, blockedInCycle, activeCount, filesInProcessing, runningCount, countedRunning)
 	d.queue.RecordDepthSnapshot(activeCount, pendingCount, now)
 }
 

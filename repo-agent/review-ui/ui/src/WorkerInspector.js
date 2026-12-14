@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import agentSandboxIcon from './agent-sandbox-icon.svg';
 import Chip from './Chip';
 import { EngineIcon, SessionMark, RUN_STYLE, ageOf } from './WorkBits';
@@ -231,6 +231,16 @@ function WorkerInspectorRow({ worker: w, onOpenSandbox, onOpenSession, onRequest
 }
 
 function RetryConfirmModal({ retryModal, retryBusy, retryError, onCancel, onConfirm }) {
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && !retryBusy) {
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [retryBusy, onCancel]);
+
   return (
     <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="retry-modal-title" onClick={() => !retryBusy && onCancel()}>
       <div className="modal-content" style={{ maxWidth: '480px', textAlign: 'left' }} onClick={e => e.stopPropagation()}>

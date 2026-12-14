@@ -55,4 +55,29 @@ func TestFallbackTimelineBuilder_Build(t *testing.T) {
 			t.Errorf("10:00 bucket = %+v, want Active=1 Completed=2", b10)
 		}
 	})
+
+	t.Run("does not extend ended sessions with empty EndedAt into later buckets", func(t *testing.T) {
+		now := time.Date(2026, 12, 12, 10, 30, 0, 0, time.UTC)
+		items := []OverseerWorkItem{{
+			Key: "issue-3",
+			Sessions: []models.RunSession{
+				// Completed 2 hours ago with missing EndedAt must NOT show active in 09:00 or 10:00.
+				{Status: "done", StartedAt: "2026-12-12T08:10:00Z"},
+				// Failed 2 hours ago with missing EndedAt must NOT show active in 09:00 or 10:00.
+				{Status: "failed", StartedAt: "2026-12-12T08:20:00Z"},
+			},
+		}}
+
+		tl := builder.build(now, "24h", 10, items, nil)
+
+		b8 := tl.Points[len(tl.Points)-3]
+		b9 := tl.Points[len(tl.Points)-2]
+		b10 := tl.Points[len(tl.Points)-1]
+		if b8.Active != 1 || b8.Completed != 1 || b8.Failed != 1 {
+			t.Errorf("08:00 bucket = %+v, want Active=1 Completed=1 Failed=1", b8)
+		}
+		if b9.Active != 0 || b10.Active != 0 {
+			t.Errorf("later buckets should have Active=0, got b9=%d b10=%d", b9.Active, b10.Active)
+		}
+	})
 }

@@ -16,6 +16,7 @@ type statusTracker struct {
 	cycleHaltedReason string
 	cycleActiveCount  int
 	cycleProcessing   int
+	lastRunningCount  int
 	blockedTasks      map[string]string
 }
 
@@ -23,7 +24,7 @@ func newStatusTracker() *statusTracker {
 	return &statusTracker{}
 }
 
-func (s *statusTracker) recordCycle(now time.Time, haltedReason string, blocked map[string]string, activeCount, processingCount int) {
+func (s *statusTracker) recordCycle(now time.Time, haltedReason string, blocked map[string]string, activeCount, processingCount, runningCount int, countedRunning bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -31,6 +32,9 @@ func (s *statusTracker) recordCycle(now time.Time, haltedReason string, blocked 
 	s.cycleHaltedReason = haltedReason
 	s.cycleActiveCount = activeCount
 	s.cycleProcessing = processingCount
+	if countedRunning {
+		s.lastRunningCount = runningCount
+	}
 	if len(blocked) > 0 {
 		copied := make(map[string]string, len(blocked))
 		for k, v := range blocked {
@@ -40,6 +44,12 @@ func (s *statusTracker) recordCycle(now time.Time, haltedReason string, blocked 
 	} else {
 		s.blockedTasks = nil
 	}
+}
+
+func (s *statusTracker) lastKnownRunningCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lastRunningCount
 }
 
 func (s *statusTracker) snapshot(

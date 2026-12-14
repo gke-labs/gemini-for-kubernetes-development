@@ -88,4 +88,58 @@ describe('WorkerInspector', () => {
     expect(dialog).not.toBeNull();
     expect(dialog.textContent).toContain('Clear & retry failed: HTTP 500');
   });
+
+  test('closes retry modal on Escape when idle and ignores Escape while busy', () => {
+    const onCancel = jest.fn();
+
+    act(() => {
+      root.render(
+        <WorkerInspector
+          workers={[]}
+          counts={{ blocked: 0, active: 0, queued: 0, all: 0 }}
+          selection={null}
+          inspectorTab="blocked"
+          search=""
+          retryModal={{ sandbox: 'fix-kcc-201', reason: 'push lease conflict' }}
+          retryBusy={true}
+          retryError=""
+          onClearSelection={() => {}}
+          onTabChange={() => {}}
+          onSearchChange={() => {}}
+          onOpenSandbox={() => {}}
+          onOpenSession={() => {}}
+          onRequestRetry={() => {}}
+          onCancelRetry={onCancel}
+          onConfirmRetry={() => {}}
+        />
+      );
+    });
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
+    expect(onCancel).not.toHaveBeenCalled();
+
+    act(() => {
+      root.render(
+        <WorkerInspector
+          workers={[]}
+          counts={{ blocked: 0, active: 0, queued: 0, all: 0 }}
+          selection={null}
+          inspectorTab="blocked"
+          search=""
+          retryModal={{ sandbox: 'fix-kcc-201', reason: 'push lease conflict' }}
+          retryBusy={false}
+          retryError=""
+          onClearSelection={() => {}}
+          onTabChange={() => {}}
+          onSearchChange={() => {}}
+          onOpenSandbox={() => {}}
+          onOpenSession={() => {}}
+          onRequestRetry={() => {}}
+          onCancelRetry={onCancel}
+          onConfirmRetry={() => {}}
+        />
+      );
+    });
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
 });

@@ -16,7 +16,7 @@ import {
   formatUntil,
   groupKeyForWorker,
   outcomeKeyForWorker,
-  resolveSelectionIds,
+  resolveSelection,
   safeHref,
 } from './overseerGraphModel';
 
@@ -145,9 +145,14 @@ const OverseerGraph = ({ overseer }) => {
     [data, groupBy, includePaused]
   );
 
-  const selectionIds = useMemo(
-    () => resolveSelectionIds(selection, flowModel, data),
+  const resolvedSelection = useMemo(
+    () => resolveSelection(selection, flowModel, data),
     [selection, flowModel, data]
+  );
+  const selectionIds = resolvedSelection.ids;
+  const activeSelection = useMemo(
+    () => (selection ? { ...selection, label: resolvedSelection.label || selection.label } : null),
+    [selection, resolvedSelection.label]
   );
 
   const filteredWorkers = useMemo(
@@ -225,14 +230,14 @@ const OverseerGraph = ({ overseer }) => {
               Hover any node or ribbon to trace paths; click to filter the drill-down inspector below.
             </div>
           </div>
-          {selection && (
+          {activeSelection && (
             <button
               type="button"
               className="btn btn-sm btn-secondary"
               onClick={() => setSelection(null)}
               data-testid="clear-graph-selection"
             >
-              Filter: {selection.label} ({selectionIds ? selectionIds.size : 0}) ✕
+              Filter: {activeSelection.label} ({selectionIds ? selectionIds.size : 0}) ✕
             </button>
           )}
         </div>
@@ -280,7 +285,7 @@ const OverseerGraph = ({ overseer }) => {
       <WorkerInspector
         workers={filteredWorkers}
         counts={counts}
-        selection={selection}
+        selection={activeSelection}
         inspectorTab={inspectorTab}
         search={search}
         retryModal={retryModal}
@@ -463,7 +468,7 @@ function RootCausesCard({ topReasons, recentDrops, selection, onSelectReason }) 
             const pct = Math.max(6, Math.round((r.count / maxC) * 100));
             const badge = LAYER_BADGE[r.layer];
             const barColor = SEVERITY_COLOR[r.severity] || '#d97706';
-            const selId = `reason:${r.category}:${r.reason}`;
+            const selId = `reason:${r.category}\0${r.reason}`;
             const isSel = Boolean(selection && selection.kind === 'reason' && selection.id === selId);
             return (
               <button

@@ -132,6 +132,62 @@ func TestTimelineStore_BuildTimeline(t *testing.T) {
 		}
 	})
 
+	t.Run("reads journal incrementally by byte offset, prunes expired events, and recovers after truncation", func(t *testing.T) {
+		dir := t.TempDir()
+		now := time.Date(2026, 12, 12, 10, 30, 0, 0, time.UTC)
+		journalPath := filepath.Join(dir, "journal.jsonl")
+		writeJournalFixture(t, dir, []api.JournalEvent{
+			// Older than 7d retention -> skipped on ingest.
+			{Timestamp: now.Add(-10 * 24 * time.Hour), TaskID: "ancient", Event: string(api.StatusCompleted), StartedAt: now.Add(-10*24*time.Hour - time.Minute), CompletedAt: now.Add(-10 * 24 * time.Hour)},
+			{Timestamp: now.Add(-15 * time.Minute), TaskID: "task-1", Event: string(api.StatusCompleted), StartedAt: now.Add(-20 * time.Minute), CompletedAt: now.Add(-15 * time.Minute)},
+		}, "")
+		store := NewTimelineStore(dir)
+
+		tl1 := store.BuildTimeline(now, "1h", time.Hour, time.Hour, 10, nil, 0)
+		offsetAfterFirst := store.journalOffset
+
+		// Append a partial line (no trailing newline yet) -> offset must not advance past it.
+		b2, _ := json.Marshal(api.JournalEvent{
+			Timestamp: now.Add(-5 * time.Minute), TaskID: "task-2", Event: string(api.StatusCompleted),
+			StartedAt: now.Add(-10 * time.Minute), CompletedAt: now.Add(-5 * time.Minute),
+		})
+		f, err := os.OpenFile(journalPath, os.O_WRONLY|os.O_APPEND, 0644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.Write(b2[:len(b2)/2])
+		_ = f.Close()
+		tlPartial := store.BuildTimeline(now, "1h", time.Hour, time.Hour, 10, nil, 0)
+
+		// Finish writing the line with '\n' -> next poll picks it up without duplicating task-1.
+		f, err = os.OpenFile(journalPath, os.O_WRONLY|os.O_APPEND, 0644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.Write(append(b2[len(b2)/2:], '\n'))
+		_ = f.Close()
+		tl2 := store.BuildTimeline(now, "1h", time.Hour, time.Hour, 10, nil, 0)
+
+		// Truncate/replace journal with a smaller file -> offset resets cleanly.
+		writeJournalFixture(t, dir, []api.JournalEvent{
+			{Timestamp: now.Add(-2 * time.Minute), TaskID: "task-reset", Event: "Dropped"},
+		}, "")
+		tlReset := store.BuildTimeline(now, "1h", time.Hour, time.Hour, 10, nil, 0)
+
+		if tl1.Points[0].Completed != 1 || offsetAfterFirst <= 0 || len(store.journalEvents) == 0 {
+			t.Fatalf("unexpected first read: tl1=%+v offset=%d", tl1.Points[0], offsetAfterFirst)
+		}
+		if tlPartial.Points[0].Completed != 1 {
+			t.Errorf("partial line should wait until newline: got %+v", tlPartial.Points[0])
+		}
+		if tl2.Points[0].Completed != 2 {
+			t.Errorf("incremental second read Completed = %d, want 2", tl2.Points[0].Completed)
+		}
+		if tlReset.Points[0].Completed != 0 || tlReset.Points[0].Dropped != 1 {
+			t.Errorf("post-truncation read = %+v, want Completed=0 Dropped=1", tlReset.Points[0])
+		}
+	})
+
 	t.Run("reports memory source and caps depth ring buffer when journal is absent", func(t *testing.T) {
 		now := time.Date(2026, 12, 12, 10, 30, 0, 0, time.UTC)
 		store := NewTimelineStore("")
