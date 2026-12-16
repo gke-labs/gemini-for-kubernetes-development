@@ -70,7 +70,7 @@ The bot writes the spec in four sections, under headings that are the same for e
 | Heading | Meaning | In #13781 |
 |---|---|---|
 | `## Task` | What to do for one child: one item, or a group of them. A template (see *Templates*). | "Migration Steps per Resource" |
-| `## Items` | A checklist; each line is an item. A line already checked is not fanned out. Not needed when the items come from a file (see *Items from a JSON file*). | "Affected Resources & Controllers Checklist" |
+| `## Items` | A checklist; each line is an item. A line already checked is not fanned out. Or a fenced `yaml` sequence of structured items (see *Items as inline YAML*). Not needed when the items come from a file (see *Items from a JSON file*). | "Affected Resources & Controllers Checklist" |
 | `## Finally` (optional) | One more child, created when every item is done. | "Final Deprecation & Cleanup" |
 | `## Fan-out` (optional) | Settings, as a YAML block (below). Nobody has to write it. | — |
 
@@ -84,7 +84,8 @@ create: lazy                  # the only value: a child is created when it is la
 group: 1                      # items per child; {start: 1, max: 5} grows (see *Groups*)
 window: {start: 2, max: 8}    # children in flight: the slow start (below)
 checkpoints: [2]              # stop when this many items are done; any number of them; [] never
-items:                        # optional: the items from a JSON file instead of ## Items
+items:                        # optional: the items from a JSON file instead of ## Items;
+                              # without from, name and where apply to an inline YAML ## Items
   from: config/kms-resources.json
   select: .resources
   where: '{{ne .status "done"}}'
@@ -165,7 +166,7 @@ The Task, the title, `items.name` and `items.where` are Go [`text/template`](htt
 | `.items` | Every item of the child, in order |
 | `.parent` | The parent issue: `.number`, `.title` |
 
-An item is an object. From `## Items` it has `name` (the bold text, or the line up to ` (` or ` - `) and `line` (the whole line without its checkbox). From a JSON file it is the element itself, plus `name`, so `{{.item.kind}}` reads the element's own field. Conditions and loops work as in any Go template:
+An item is an object. From a `## Items` checklist it has `name` (the bold text, or the line up to ` (` or ` - `) and `line` (the whole line without its checkbox). From an inline YAML sequence or a JSON file it is the element itself, plus `name`, so `{{.item.kind}}` reads the element's own field. Conditions and loops work as in any Go template:
 
 ```markdown
 ## Task
@@ -217,6 +218,49 @@ items:
   - A 4xx, an HTML page (link the raw file), too large, or a refused address is a spec error. A 5xx, a 429, or a network failure fails the pass, which is retried.
 - The file is re-read on every pass, and the commit it was read at is shown in the progress comment. Changing it is like editing the checklist (see *Changing the spec*): items are matched across passes by key.
 - A spec has `## Items` or `items.from`, not both.
+
+### Items as inline YAML
+
+`## Items` can hold a fenced `yaml` (or `yml`) block instead of a checklist: a sequence of items with several fields each, kept in the issue with no file to host. Use it when a child needs more than a name, or when two items share a name, as two field additions to one Kind do:
+
+````markdown
+## Fan-out
+```yaml
+title: "[tf-field] {{.item.kind}}: add {{.item.fields}}"
+labels: [enhancement, workflow/tf-field, overseer/triage]
+window: {start: 2, max: 6}
+items:
+  name: "{{.id}}"   # optional; default {{.name}}
+```
+
+## Task
+Add `{{.item.fields}}` to `{{.item.kind}}`.
+
+```factory-graph
+graph: kcc-tf-field
+grouped: true
+params:
+  kind: {{.item.kind}}
+  fields: "{{.item.fields}}"
+```
+
+## Items
+```yaml
+- id: sqlinstance-iops
+  kind: SQLInstance
+  fields: settings.dataDiskProvisionedIops, settings.dataDiskProvisionedThroughput
+- id: sqlinstance-connectionpool
+  kind: SQLInstance
+  fields: settings.connectionPoolConfig
+```
+````
+
+- Its elements are what a JSON file's are: an object is its own fields (nested lists and maps included), a string is its own name. They are named, filtered and keyed exactly as a file's: `items.name` and `items.where` apply, with no `items.from`; `items.select` does not (the block is the sequence already).
+- Without `items.name`, an object needs a `name` field.
+- An `items:` block without `from` is only for this: with a checklist, or with no `## Items`, it is a spec error.
+- The block must be a sequence with at least one element. Checklist lines beside it, a second `yaml` block, a map or a scalar, and an element that is neither an object nor a string are spec errors. Prose and fences in other languages around it are ignored.
+- There is no `[x]` here: to leave an item out, remove it, or mark it (`done: true`) and say `where: '{{not .done}}'`. Items are matched across passes by key, as a checklist's are.
+- The progress comment names no source, as with a checklist.
 
 ## Options
 

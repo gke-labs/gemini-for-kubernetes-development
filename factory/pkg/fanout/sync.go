@@ -119,7 +119,7 @@ func Sync(ctx context.Context, gh GitHub, opts SyncOptions) (SyncResult, error) 
 		return SyncResult{NoSpec: true}, nil
 	}
 	spec, err := Parse(markdown)
-	if err == nil && spec.Settings.Items != nil {
+	if err == nil && spec.NeedsLoadItems() {
 		err = loadItems(ctx, gh, opts.HTTPClient, &spec)
 	}
 	var rerr retryable

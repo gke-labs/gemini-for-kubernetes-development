@@ -23,8 +23,9 @@ const SpecMarker = "<!-- factory:fanout-spec -->"
 type Spec struct {
 	// Task is what to do for one child, a template (see childData).
 	Task string
-	// Items are the checklist's unchecked lines, in order, or the elements
-	// of the file Settings.Items names, once LoadItems has read it.
+	// Items are the checklist's unchecked lines, in order; the elements of
+	// the ## Items section's fenced YAML sequence; or the elements of the
+	// file Settings.Items names, once LoadItems has read it.
 	Items []Item
 	// Source says where file items were read: the path and the commit.
 	Source string
@@ -34,17 +35,19 @@ type Spec struct {
 	Settings Settings
 }
 
-// Item is one line of the items checklist, or one element of an items file.
+// Item is one line of the items checklist, or one element of an inline YAML
+// sequence or of an items file.
 type Item struct {
 	// Key identifies the item's child across passes: its name, lowercased,
 	// non-alphanumerics folded to '-'.
 	Key  string
 	Name string
-	// Line is the whole line, as written, without its checkbox; a file
-	// item's name.
+	// Line is the whole line, as written, without its checkbox; a YAML or
+	// file item's name.
 	Line string
 	// Fields are what templates see as the item: name and line for a
-	// checklist line; the element's own fields, and name, for a file item.
+	// checklist line; the element's own fields, and name, for a YAML or file
+	// item.
 	Fields map[string]any
 }
 
@@ -62,18 +65,22 @@ type Settings struct {
 	Window Window
 	// Checkpoints are the numbers of items done at which the fan-out stops.
 	Checkpoints []int
-	// Items, when set, reads the items from a JSON file instead of the
-	// ## Items checklist.
+	// Items, when set with a From, reads the items from a JSON file instead
+	// of the ## Items section. Without a From, it names and filters the
+	// ## Items section's fenced YAML sequence (Name and Where only).
 	Items *ItemSource
 }
 
 // ItemSource is where a spec's items come from when they are not a
-// checklist: a JSON file in the repository, or at an https URL.
+// checklist: a JSON file in the repository, or at an https URL. Its Name and
+// Where apply as well to an inline YAML sequence under ## Items, which needs
+// no From.
 type ItemSource struct {
 	// From is the file's path, read from the default branch, or an https
-	// URL, read as it is on every pass.
+	// URL, read as it is on every pass. Empty for an inline YAML sequence.
 	From string `yaml:"from"`
 	// Select is a dotted path to the array (".a.b"); empty, the file is it.
+	// Only with From: an inline YAML sequence is the array already.
 	Select string `yaml:"select"`
 	// Where, a template rendering true or false, keeps an element or not.
 	// Empty keeps every element.
@@ -138,7 +145,7 @@ const (
 
 var (
 	headingRe = regexp.MustCompile(`^##\s+(.+?)\s*#*\s*$`)
-	fenceRe   = regexp.MustCompile("^\\s*(```+|~~~+)")
+	fenceRe   = regexp.MustCompile("^\\s*(```+|~~~+)\\s*(\\S*)")
 	itemRe    = regexp.MustCompile(`^\s*[-*+]\s+\[([ xX])\]\s+(.+?)\s*$`)
 	boldRe    = regexp.MustCompile(`\*\*(.+?)\*\*|__(.+?)__`)
 	keyRe     = regexp.MustCompile(`[^a-z0-9]+`)
@@ -204,10 +211,19 @@ func HasSpecHeadings(markdown string) bool {
 	return task && (items || fanOut)
 }
 
+// NeedsLoadItems reports whether the spec reads its items from a file the
+// caller must fetch and hand to LoadItems: items.from is set. An items block
+// without from only names and filters an inline YAML ## Items sequence, which
+// Parse has read already.
+func (s Spec) NeedsLoadItems() bool {
+	return s.Settings.Items != nil && s.Settings.Items.From != ""
+}
+
 // Parse reads a spec from markdown with the standard headings: ## Task,
-// ## Items, and optionally ## Finally and ## Fan-out. When the Fan-out
-// section names an items file instead, the spec has no items until the
-// caller reads the file and hands it to LoadItems.
+// ## Items, and optionally ## Finally and ## Fan-out. ## Items is a checklist
+// (- [ ] item), or a fenced yaml (or yml) block holding a sequence of objects
+// or strings. When the Fan-out section names an items file instead, the spec
+// has no items until the caller reads the file and hands it to LoadItems.
 func Parse(markdown string) (Spec, error) {
 	s := sections(markdown)
 	var spec Spec
@@ -221,18 +237,47 @@ func Parse(markdown string) (Spec, error) {
 		return Spec{}, err
 	}
 	spec.Settings = settings
-	_, hasItems := s[sectionItems]
+	section, hasItems := s[sectionItems]
+	inline, isYAML, err := inlineItems(section)
+	if err != nil {
+		return Spec{}, err
+	}
 	switch {
-	case settings.Items != nil && hasItems:
+	case spec.NeedsLoadItems() && hasItems:
 		return Spec{}, fmt.Errorf("both a ## Items section and items.from: keep one")
-	case settings.Items != nil:
+	case spec.NeedsLoadItems():
 		return spec, nil
+	case settings.Items != nil && !isYAML:
+		return Spec{}, fmt.Errorf("## Fan-out: items has no from (an items block without from is for a fenced YAML ## Items sequence)")
 	case !hasItems:
 		return Spec{}, fmt.Errorf("no ## Items section, and no items.from in ## Fan-out")
 	}
+	if isYAML {
+		name, where := defaultItemName, ""
+		if settings.Items != nil {
+			name, where = settings.Items.Name, settings.Items.Where
+		}
+		items, err := buildItems(inline, name, where, "## Items")
+		if err != nil {
+			return Spec{}, err
+		}
+		spec.Items = items
+	} else if spec.Items, err = checklistItems(section); err != nil {
+		return Spec{}, err
+	}
+	if err := spec.checkTemplates(); err != nil {
+		return Spec{}, err
+	}
+	return spec, nil
+}
+
+// checklistItems reads the ## Items section's checklist: its unchecked lines,
+// in order. A checked line counts as a line, but is not an item.
+func checklistItems(section string) ([]Item, error) {
+	var items []Item
 	seen := map[string]string{}
 	lines := 0
-	for _, line := range strings.Split(s[sectionItems], "\n") {
+	for _, line := range strings.Split(section, "\n") {
 		m := itemRe.FindStringSubmatch(line)
 		if m == nil {
 			continue
@@ -245,21 +290,73 @@ func Parse(markdown string) (Spec, error) {
 		it.Key = itemKey(it.Name)
 		it.Fields = map[string]any{"name": it.Name, "line": it.Line}
 		if it.Key == "" {
-			return Spec{}, fmt.Errorf("item %q: no name to make a key from", it.Line)
+			return nil, fmt.Errorf("item %q: no name to make a key from", it.Line)
 		}
 		if prev, dup := seen[it.Key]; dup {
-			return Spec{}, fmt.Errorf("items %q and %q have the same key %q", prev, it.Name, it.Key)
+			return nil, fmt.Errorf("items %q and %q have the same key %q", prev, it.Name, it.Key)
 		}
 		seen[it.Key] = it.Name
-		spec.Items = append(spec.Items, it)
+		items = append(items, it)
 	}
 	if lines == 0 {
-		return Spec{}, fmt.Errorf("## Items has no checklist lines (- [ ] item)")
+		return nil, fmt.Errorf("## Items has no checklist lines (- [ ] item) and no fenced yaml sequence")
 	}
-	if err := spec.checkTemplates(); err != nil {
-		return Spec{}, err
+	return items, nil
+}
+
+// inlineItems reads the ## Items section's fenced yaml (or yml) block, when
+// it has one: the sequence it holds, and true. A section without one is a
+// checklist (false). Checklist lines outside the block, a second block, and
+// a block that is not a non-empty sequence are errors.
+func inlineItems(section string) ([]any, bool, error) {
+	var body []string
+	var fence string
+	blocks, inYAML, checklist := 0, false, 0
+	for _, line := range strings.Split(section, "\n") {
+		if m := fenceRe.FindStringSubmatch(line); m != nil {
+			switch {
+			case fence == "":
+				fence = m[1]
+				if lang := strings.ToLower(m[2]); lang == "yaml" || lang == "yml" {
+					blocks++
+					inYAML = blocks == 1
+				}
+				continue
+			case strings.HasPrefix(m[1], fence[:1]) && len(m[1]) >= len(fence):
+				fence, inYAML = "", false
+				continue
+			}
+		}
+		switch {
+		case inYAML:
+			body = append(body, line)
+		case fence == "" && itemRe.MatchString(line):
+			checklist++
+		}
 	}
-	return spec, nil
+	if blocks == 0 {
+		return nil, false, nil
+	}
+	if checklist > 0 {
+		return nil, true, fmt.Errorf("## Items has both checklist lines and a fenced yaml block: keep one")
+	}
+	if blocks > 1 {
+		return nil, true, fmt.Errorf("## Items has %d fenced yaml blocks: keep the items in one", blocks)
+	}
+	var doc any
+	if err := yaml.Unmarshal([]byte(strings.Join(body, "\n")), &doc); err != nil {
+		return nil, true, fmt.Errorf("## Items: %w", err)
+	}
+	arr, ok := doc.([]any)
+	switch {
+	case doc == nil:
+		return nil, true, fmt.Errorf("## Items: the yaml block is empty, want a sequence of items")
+	case !ok:
+		return nil, true, fmt.Errorf("## Items: the yaml block is not a sequence (- item), want one item per element")
+	case len(arr) == 0:
+		return nil, true, fmt.Errorf("## Items: the yaml sequence is empty")
+	}
+	return arr, true, nil
 }
 
 // itemKey is the key of an item named name.
@@ -295,8 +392,11 @@ func parseSettings(section string) (Settings, error) {
 	}
 	s := Settings{Title: raw.Title, Labels: raw.Labels, Create: raw.Create, Group: raw.Group, Window: raw.Window, Items: raw.Items}
 	if s.Items != nil {
-		if strings.TrimSpace(s.Items.From) == "" {
-			return Settings{}, fmt.Errorf("## Fan-out: items has no from")
+		// No from is Parse's to judge: it is right for an inline YAML
+		// ## Items sequence, which items names and filters.
+		s.Items.From = strings.TrimSpace(s.Items.From)
+		if s.Items.From == "" && s.Items.Select != "" {
+			return Settings{}, fmt.Errorf("## Fan-out: items has no from, and items.select needs one (an inline YAML ## Items sequence is the array already)")
 		}
 		if isItemsURL(s.Items.From) {
 			if err := checkItemsURL(s.Items.From); err != nil {
