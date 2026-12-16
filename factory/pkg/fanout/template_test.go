@@ -154,3 +154,31 @@ func TestItemsSourceErrors(t *testing.T) {
 func fmtSpec(settings, task string) string {
 	return strings.Replace(strings.Replace(fileSpec, "%s", settings, 1), "%s", task, 1)
 }
+
+// An inline YAML ## Items sequence and an items file with the same elements
+// and the same name and where make the same items.
+func TestInlineItemsMatchFileItems(t *testing.T) {
+	const settings = "  name: \"{{.kind}}\"\n  where: '{{ne .status \"done\"}}'\n"
+	const task = "Fix {{.item.kind}}."
+	file, err := Parse(fmtSpec(settings, task))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.LoadItems([]byte(`[{"kind": "A", "status": "todo", "tags": ["x"]}, {"kind": "B", "status": "done"}, {"kind": "C", "status": "todo"}]`), ""); err != nil {
+		t.Fatal(err)
+	}
+	inline, err := Parse("## Fan-out\n```yaml\nitems:\n" + settings + "```\n\n## Task\n" + task + "\n\n## Items\n```yaml\n" +
+		"- {kind: A, status: todo, tags: [x]}\n- {kind: B, status: done}\n- {kind: C, status: todo}\n```\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(file.Items, inline.Items); diff != "" {
+		t.Errorf("file items vs inline items (-file +inline):\n%s", diff)
+	}
+	if inline.Source != "" {
+		t.Errorf("inline Source = %q, want empty", inline.Source)
+	}
+	if err := inline.LoadItems([]byte(`["a"]`), "x"); err == nil {
+		t.Error("LoadItems() on inline items: no error")
+	}
+}

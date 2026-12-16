@@ -443,3 +443,23 @@ func TestSyncFallsBackToTheTimeline(t *testing.T) {
 		t.Errorf("the parent's timeline was read %d times, want every pass", gh.timelineReads[parent])
 	}
 }
+
+// An inline YAML ## Items sequence fans out with no file to read, and the
+// progress comment names no items source.
+func TestSyncInlineYAMLItems(t *testing.T) {
+	ctx := context.Background()
+	body := "## Fan-out\n```yaml\nitems: {name: \"{{.id}}\"}\n```\n\n## Task\nAdd {{.item.fields}} to {{.item.kind}}.\n\n## Items\n```yaml\n" +
+		"- {id: sql-a, kind: SQLInstance, fields: a}\n- {id: sql-b, kind: SQLInstance, fields: b}\n- {id: alloy-c, kind: AlloyDBCluster, fields: c}\n```\n"
+	gh := newFake(body)
+	res, err := Sync(ctx, gh, SyncOptions{Issue: parent, TriggerLabel: "overseer", BotLogin: "bot"})
+	if err != nil || res.SpecError != nil {
+		t.Fatalf("Sync() err %v, SpecError %v", err, res.SpecError)
+	}
+	// Lazily: the first window's two, both SQLInstance, told apart by id.
+	if gh.next != parent+3 || !strings.HasPrefix(gh.issues[parent+1].Body, "Add a to SQLInstance.") || !strings.HasPrefix(gh.issues[parent+2].Body, "Add b to SQLInstance.") {
+		t.Fatalf("got %d children: %q, %q", gh.next-parent-1, gh.issues[parent+1].Body, gh.issues[parent+2].Body)
+	}
+	if progress := gh.comments[parent][0].GetBody(); strings.Contains(progress, "Items from") {
+		t.Errorf("the progress comment names an items source for inline items:\n%s", progress)
+	}
+}

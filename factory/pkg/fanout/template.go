@@ -72,10 +72,10 @@ func (s Spec) checkTemplates() error {
 // named by Name. source says where the file was read, for the progress
 // comment.
 func (s *Spec) LoadItems(data []byte, source string) error {
-	src := s.Settings.Items
-	if src == nil {
+	if !s.NeedsLoadItems() {
 		return fmt.Errorf("the spec reads no items from a file")
 	}
+	src := s.Settings.Items
 	var doc any
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return fmt.Errorf("%s: %w", src.From, err)
@@ -84,7 +84,21 @@ func (s *Spec) LoadItems(data []byte, source string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", src.From, err)
 	}
+	items, err := buildItems(arr, src.Name, src.Where, src.From)
+	if err != nil {
+		return err
+	}
+	s.Items = items
+	s.Source = source
+	return s.checkTemplates()
+}
 
+// buildItems makes items of a sequence's elements, an items file's or an
+// inline YAML ## Items block's: an object is its own fields, a string is
+// {name: it}; where (a template rendering true or false; empty keeps all)
+// keeps an element or not, and nameTmpl names it. Every name must make a
+// key, and no two the same. origin names the sequence in errors.
+func buildItems(arr []any, nameTmpl, where, origin string) ([]Item, error) {
 	items := []Item{}
 	seen := map[string]string{}
 	for i, el := range arr {
@@ -95,43 +109,41 @@ func (s *Spec) LoadItems(data []byte, source string) error {
 		case string:
 			fields["name"] = v
 		default:
-			return fmt.Errorf("%s: element %d is neither an object nor a string", src.From, i)
+			return nil, fmt.Errorf("%s: element %d is neither an object nor a string", origin, i)
 		}
-		if src.Where != "" {
-			keep, err := render("items.where", src.Where, fields)
+		if where != "" {
+			keep, err := render("items.where", where, fields)
 			if err != nil {
-				return fmt.Errorf("items.where, for element %d: %w", i, err)
+				return nil, fmt.Errorf("items.where, for element %d: %w", i, err)
 			}
 			switch strings.TrimSpace(keep) {
 			case "true":
 			case "false":
 				continue
 			default:
-				return fmt.Errorf("items.where, for element %d: rendered %q, want true or false", i, keep)
+				return nil, fmt.Errorf("items.where, for element %d: rendered %q, want true or false", i, keep)
 			}
 		}
-		name, err := render("items.name", src.Name, fields)
+		name, err := render("items.name", nameTmpl, fields)
 		if err != nil {
-			return fmt.Errorf("items.name, for element %d: %w", i, err)
+			return nil, fmt.Errorf("items.name, for element %d: %w", i, err)
 		}
 		name = strings.TrimSpace(name)
 		if name == "" {
-			return fmt.Errorf("items.name, for element %d: renders empty", i)
+			return nil, fmt.Errorf("items.name, for element %d: renders empty", i)
 		}
 		key := itemKey(name)
 		if key == "" {
-			return fmt.Errorf("item %q: no name to make a key from", name)
+			return nil, fmt.Errorf("item %q: no name to make a key from", name)
 		}
 		if prev, dup := seen[key]; dup {
-			return fmt.Errorf("items %q and %q have the same key %q", prev, name, key)
+			return nil, fmt.Errorf("items %q and %q have the same key %q", prev, name, key)
 		}
 		seen[key] = name
 		fields["name"] = name
 		items = append(items, Item{Key: key, Name: name, Line: name, Fields: fields})
 	}
-	s.Items = items
-	s.Source = source
-	return s.checkTemplates()
+	return items, nil
 }
 
 // selectPath walks a dotted path (".a.b"; "" or "." is the document) to an
