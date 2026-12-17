@@ -311,8 +311,9 @@ type Action struct {
 	// to put on).
 	CommentID int64
 	Unlabel   []string
-	// Grade is a grade to record (ActRecordGrade).
-	Grade string
+	// Grade is a grade to record (ActRecordGrade), and From where it came
+	// from (Grade.From: GradeFromLabel, adopted from the PR's label).
+	Grade, From string
 }
 
 // Reconcile decides one pass over a graph: from the steps, the params and
@@ -491,7 +492,8 @@ func Reconcile(o Observed) Result {
 	}
 	// A v1alpha2 graph's assessments.
 	if s.HasPRs() {
-		r.Actions = append(r.Actions, assessments(s, ids, canonical, o.Trigger)...)
+		r.Actions = append(r.Actions, assessments(s, ids, canonical, o.Trigger, !o.State.Assessed)...)
+		r.State.Assessed = true
 	}
 	// A v1alpha2 graph's file that ends a PR at a step made to go on to
 	// another (its marker grouped, not last): that step's push is the
@@ -861,7 +863,11 @@ func withAssessStatus(s *Spec, steps []StepStatus, canonical map[string]Child, t
 	}
 }
 
-func assessments(s *Spec, ids []string, canonical map[string]Child, trigger string) []Action {
+// adopt is the first such pass over the parent (State.Assessed): a PR's
+// last step due, on a PR with no graph-assess comment yet and one grade
+// label, takes that label as its grade - the grade the assess rules gave
+// before the file moved to v1alpha2 - instead of asking again.
+func assessments(s *Spec, ids []string, canonical map[string]Child, trigger string, adopt bool) []Action {
 	var out []Action
 	asking := trigger + "/graph-assess"
 	for _, id := range ids {
@@ -915,6 +921,11 @@ func assessments(s *Spec, ids []string, canonical map[string]Child, trigger stri
 			_, started := canonical[next]
 			due = c.GroupPR != nil && c.GroupPR.Ready && !started
 		}
+		if labels := gradeLabels(pr.Labels, trigger); due && adopt && next == "" && pr.CommentID == 0 && pr.Comment.Request == nil && len(labels) == 1 {
+			g := Grade{Step: id, Head: pr.Head, Grade: gradeLabel(labels, trigger), From: GradeFromLabel}
+			out = append(out, Action{Kind: ActRecordGrade, Step: id, Issue: pr.Number, Body: pr.Comment.with(g).Body(1), Grade: g.Grade, From: GradeFromLabel})
+			continue
+		}
 		if due {
 			cm := pr.Comment
 			cm.Request = &AssessRequest{Step: id, Recipe: st.Assess.Recipe, Head: pr.Head}
@@ -953,7 +964,7 @@ func ownGradeLabels(s *Spec, ids []string, canonical map[string]Child, trigger s
 	var out []Action
 	seen := map[int]bool{}
 	for _, a := range asks {
-		if a.Kind == ActAskAssessment && a.Body != "" {
+		if (a.Kind == ActAskAssessment && a.Body != "") || a.Kind == ActRecordGrade {
 			seen[a.Issue] = true
 		}
 	}

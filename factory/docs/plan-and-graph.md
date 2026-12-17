@@ -562,6 +562,15 @@ parent as its status comment's author, the watcher, with the factory
 config's pool or `--pool` - give the deployment's bots, or no bot PR is
 seen.
 
+The first pass over a parent with a v1alpha2 file **adopts** the grade
+label a handed-over PR already has (one `<t>/assessment/<grade>`, no
+graph-assess comment yet) as its last step's grade at the PR's head,
+marked "adopted from the PR's label", rather than asking again: the old
+assess rules graded it, and migrating does not re-run every assessment.
+It is done once per parent (the state's `assessed`); after it, a grade
+label with no grade recorded is taken off or asked about as usual.
+Mid-PR grades are never adopted.
+
 ## 5. Nesting
 
 A step with `then: plan` gets a child that is planned like any issue; if

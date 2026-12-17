@@ -88,13 +88,24 @@ type Grade struct {
 	Step  string
 	Head  string
 	Grade string
+	// From is GradeFromLabel for a grade adopted from the PR's label when
+	// the graph moved to v1alpha2, "" for one an assessment it asked for
+	// gave.
+	From string
 }
+
+// GradeFromLabel is Grade.From for a grade adopted from a PR's label.
+const GradeFromLabel = "label"
 
 var gradeRE = regexp.MustCompile(`<!--\s*factory:graph-grade\s+([^>]*?)\s*-->`)
 
 // Marker is the grade as the keyed comment carries it.
 func (g Grade) Marker() string {
-	return fmt.Sprintf("<!-- factory:graph-grade step=%s head=%s grade=%s -->", g.Step, g.Head, g.Grade)
+	from := ""
+	if g.From != "" {
+		from = " from=" + g.From
+	}
+	return fmt.Sprintf("<!-- factory:graph-grade step=%s head=%s grade=%s%s -->", g.Step, g.Head, g.Grade, from)
 }
 
 // AssessComment is the graph-assess keyed comment on a PR: the open
@@ -121,6 +132,8 @@ func ParseAssessComment(body string) AssessComment {
 				g.Head = v
 			case "grade":
 				g.Grade = v
+			case "from":
+				g.From = v
 			}
 		}
 		if stepIDRE.MatchString(g.Step) && shaRE.MatchString(g.Head) && slices.Contains(Grades, g.Grade) {
@@ -163,7 +176,11 @@ func (c AssessComment) Body(v int) string {
 		fmt.Fprintf(&b, "Assessing step `%s` at %s with `%s`.\n\n", a.Step, short(a.Head), a.Recipe)
 	}
 	for _, g := range c.Grades {
-		fmt.Fprintf(&b, "- step `%s`: **%s** at %s\n", g.Step, g.Grade, short(g.Head))
+		from := ""
+		if g.From == GradeFromLabel {
+			from = " (adopted from the PR's label)"
+		}
+		fmt.Fprintf(&b, "- step `%s`: **%s** at %s%s\n", g.Step, g.Grade, short(g.Head), from)
 	}
 	if len(c.Grades) > 0 {
 		b.WriteString("\n")

@@ -245,7 +245,7 @@ What must line up for a change to carry open parents over: **step ids** (a remov
    - rewrites the file as v1alpha2 **in place, same step ids, same params**, with one grouping (KCC's choice per graph);
    - adds `assess` to steps (on each PR's last step for its merge grade, mid-PR where a step should be graded before the next builds on it), and deletes that graph's `.agents/watch/assess-*` rules (and their `-stale` companions) and every `requires`, so the old rules and the factory never both grade;
    - is checked with `factory graph migrate --file <new file> --open-parents` before merging.
-4. **Watch the first passes:** orphans (should be none), the burst of assessments on open PRs whose grade labels were taken off, PRs handed over by splits.
+4. **Watch the first passes:** orphans (should be none), grades adopted, PRs handed over by splits. The first v1alpha2 pass over a parent adopts a handed-over PR's single grade label (the old rules' grade, kept at head by their `-stale` rules) as its last step's grade at head, `from=label` in the keyed comment, instead of asking again - so migrating doesn't re-run, and take the labels off, every handed-over PR's assessment. Once per parent (state `assessed`); never mid-PR.
 
 `factory graph migrate --file F [--open-parents | <parent>...]` is the reconciler's dry run against a candidate file. Per parent it prints which steps continue or open which PR, PRs handed over early, grade labels taken off, assessments queued, and anything that wouldn't line up (missing step ids, unknown params). Run against all open parents with no `--file`, it lists what still uses v1alpha1 (§9).
 

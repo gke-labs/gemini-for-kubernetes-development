@@ -788,6 +788,9 @@ func describe(a Action, dryRun bool) string {
 		}
 		return fmt.Sprintf("%sask for step %s's assessment on #%d", would, a.Step, a.Issue)
 	case ActRecordGrade:
+		if a.From == GradeFromLabel {
+			return fmt.Sprintf("%srecord step %s's grade %s on #%d, adopted from its label (the graph's first v1alpha2 pass)", would, a.Step, a.Grade, a.Issue)
+		}
 		return fmt.Sprintf("%srecord step %s's grade %s on #%d", would, a.Step, a.Grade, a.Issue)
 	case ActDropGradeLabels:
 		return fmt.Sprintf("%sunlabel PR #%d %s (not the grade recorded for step %s at its head)", would, a.Issue, strings.Join(a.Labels, ", "), a.Step)
