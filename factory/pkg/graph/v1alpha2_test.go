@@ -202,8 +202,12 @@ func TestSyncV1alpha2(t *testing.T) {
 		f.Issues[101] = &graphtest.Issue{Title: "Onboard Y", Body: block, Author: "alice", Assoc: "MEMBER", Open: true}
 		o := opts
 		o.Issue = 101
-		if p := sync(t, f, o); p.Result.Phase != PhaseInvalid || !strings.Contains(p.Result.Reason, "defines its pull requests") || childOf(f, 101, "prepopulate") != 0 {
-			t.Errorf("%s in the block: phase %s (%s)", name, p.Result.Phase, p.Result.Reason)
+		// Ignored: the file says its PRs (a parent started under v1alpha1
+		// keeps its block until a cleanup strips it).
+		p := sync(t, f, o)
+		pre := childOf(f, 101, "prepopulate")
+		if m, _ := ParseChildMarker(f.Issues[pre].Body); p.Result.Phase != PhaseRunning || pre == 0 || m.Group != GroupFirst {
+			t.Errorf("%s in the block: phase %s (%s), prepopulate #%d %+v", name, p.Result.Phase, p.Result.Reason, pre, m)
 		}
 	}
 }

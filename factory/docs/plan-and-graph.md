@@ -206,8 +206,9 @@ the PR is green (and reviewed, when the step has `review`). The PR is a
 draft until its last step has pushed, then goes to people like any PR.
 Steps in `prs` have no `after`, `group-gate` or `requires` (those are the
 PR's), a PR of several steps has only `fix` steps, and only a PR's last
-step may have a `checkpoint`. The parent's start block gives no
-`grouped`/`gates` for such a graph: the file says its PRs. (A v1alpha1
+step may have a `checkpoint`. A parent's start block's
+`grouped`/`gates` do nothing for such a graph: the file says its PRs (a
+parent started under v1alpha1 keeps them until a cleanup strips them). (A v1alpha1
 graph with `steps` keeps working, grouped per parent as before.) See
 [design/issue-graph-v1alpha2.md](../design/issue-graph-v1alpha2.md).
 
@@ -533,6 +534,33 @@ In live execution:
 - When the parent is labelled `<t>/graph` (or detected during watcher sweeps),
   `factory graph reconcile` (or the background watcher) recognizes the start block,
   evaluates dependencies, and begins creating sub-issues for ready steps.
+
+### Migrating a graph: `factory graph migrate`
+
+Before merging a rewritten graph file (a v1alpha1 graph as v1alpha2, or a
+regrouping), dry-run it against the parents running on it:
+
+```sh
+# What the candidate changes on each open parent of the graph it names
+factory graph migrate --repo owner/repo --file kcc-tf-field.yaml --open-parents
+
+# One parent, with every write of both passes and the status with the candidate
+factory graph migrate --file kcc-tf-field.yaml --url https://github.com/owner/repo/issues/123 -v
+
+# Which graph, and which version of it, every open parent runs on
+factory graph migrate --repo owner/repo --open-parents
+```
+
+For each parent of the graph (the file's `metadata.name`), it runs the
+reconciler twice, writing nothing - with the default branch's file, and
+with the candidate in its place - and prints the writes only one of them
+makes (`-` now, `+` with the candidate): PRs handed over early, steps
+started or no longer started, grade labels taken off, assessments asked
+for. It flags a parent the candidate makes invalid (a param it lacks) or
+whose children it orphans (a step id it lacks). Each pass reads the
+parent as its status comment's author, the watcher, with the factory
+config's pool or `--pool` - give the deployment's bots, or no bot PR is
+seen.
 
 ## 5. Nesting
 

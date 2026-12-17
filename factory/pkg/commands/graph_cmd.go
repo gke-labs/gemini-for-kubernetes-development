@@ -34,6 +34,7 @@ A graph's steps come from a template in the repository,
 	cmd.AddCommand(newGraphReconcileCommand(ctx))
 	cmd.AddCommand(newGraphAdoptCommand(ctx))
 	cmd.AddCommand(newGraphStartCommand(ctx))
+	cmd.AddCommand(newGraphMigrateCommand(ctx))
 	return cmd
 }
 

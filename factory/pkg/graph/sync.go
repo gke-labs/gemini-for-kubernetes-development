@@ -289,7 +289,7 @@ func readSteps(ctx context.Context, gh GitHub, start *Start, comments []*githubv
 		}
 		return plan.Steps, plan.Version, nil
 	}
-	path := ".agents/graphs/" + start.Graph + ".yaml"
+	path := TemplatePath(start.Graph)
 	data, _, err := gh.ReadFile(ctx, path)
 	if err != nil {
 		return nil, 0, fmt.Errorf("%s: %w", path, err)

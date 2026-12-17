@@ -313,7 +313,7 @@ func renderAssessments(s *Spec, r Result) string {
 				result = strings.TrimSpace(result + " · overridden")
 			}
 		} else if ss.State == StepSucceeded {
-			grade = "merged"
+			grade = "done"
 		}
 		if result != "" {
 			role = result + " · " + role
