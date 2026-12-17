@@ -1,7 +1,6 @@
 package graph
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -169,8 +168,12 @@ func (s *Start) validate() error {
 // A v1alpha2 graph (Spec.HasPRs) says its PRs itself: grouped or gates in
 // its start block is an error.
 func (s Start) WithGates(spec *Spec) (*Spec, error) {
-	if spec != nil && spec.HasPRs() && (s.Grouped || s.Gates != nil) {
-		return nil, errors.New("grouped and gates are for v1alpha1 graphs: this graph's file defines its pull requests (prs), so take them out of the factory-graph block")
+	if spec != nil && spec.HasPRs() {
+		// A v1alpha2 file says its PRs: a block's grouped and gates do
+		// nothing (design/issue-graph-v1alpha2.md §9). Parents started
+		// under v1alpha1 keep theirs until a cleanup strips them, so a
+		// file migrated in place does not make them invalid.
+		return spec, nil
 	}
 	if s.Gates == nil || spec == nil {
 		return spec, nil

@@ -445,3 +445,50 @@ func TestRenderAssessments(t *testing.T) {
 		t.Error("a section with no assess")
 	}
 }
+
+// The first v1alpha2 pass over a parent adopts a handed-over PR's grade
+// label as its last step's grade (the old assess rules'), once.
+func TestAssessAdoptsLabelOnFirstPass(t *testing.T) {
+	s := parseValid(t, assessGraph)
+	run := func(firstDone bool, pr AssessPR) Result {
+		o := groupedObserved(s, withFirst(map[string][]Child{
+			"mockgcp":    {inPR(open(101), 500, true)},
+			"controller": {inPR(open(102), 500, true)},
+			"vp":         {assessed(pr)(inPR(open(103), 500, true))},
+		}))
+		o.Grouped, o.State.Assessed = true, firstDone
+		return Reconcile(o)
+	}
+	handed := AssessPR{Number: 500, Head: h1, Labels: []string{"overseer/ready-for-human", "overseer/assessment/good"}}
+	r := run(false, handed)
+	if len(r.Actions) != 1 || r.Actions[0].Kind != ActRecordGrade || r.Actions[0].From != GradeFromLabel || r.Actions[0].CommentID != 0 || !r.State.Assessed {
+		t.Fatalf("first pass: %+v, assessed %v", r.Actions, r.State.Assessed)
+	}
+	c := ParseAssessComment(r.Actions[0].Body)
+	if len(c.Grades) != 1 || c.Grades[0] != (Grade{Step: "vp", Head: h1, Grade: GradeGood, From: GradeFromLabel}) || !strings.Contains(r.Actions[0].Body, "adopted from the PR's label") {
+		t.Errorf("first pass records %+v:\n%s", c, r.Actions[0].Body)
+	}
+	// After the first pass, a label with no grade recorded is asked about.
+	if got := strings.Join(kinds(run(true, handed)), ","); got != "ask-assessment:vp" {
+		t.Errorf("later pass: %s", got)
+	}
+	// Two grade labels: no telling which; asked.
+	two := handed
+	two.Labels = append(slices.Clone(handed.Labels), "overseer/assessment/poor")
+	if got := strings.Join(kinds(run(false, two)), ","); got != "ask-assessment:vp" {
+		t.Errorf("two labels: %s", got)
+	}
+	// A graph-assess comment already there: the graph's, nothing adopted.
+	commented := handed
+	commented.CommentID = 9
+	if got := strings.Join(kinds(run(false, commented)), ","); got != "ask-assessment:vp" {
+		t.Errorf("a comment there: %s", got)
+	}
+	// Mid-PR: never adopted (the old rules' mid-PR grades raced pushes).
+	mid := AssessPR{Number: 500, Head: h1, Draft: true, Labels: []string{"overseer/assessment/good"}}
+	o := groupedObserved(s, withFirst(map[string][]Child{"mockgcp": {assessed(mid)(inPR(open(101), 500, true))}}))
+	o.Grouped = true
+	if got := strings.Join(kinds(Reconcile(o)), ","); got != "ask-assessment:mockgcp" {
+		t.Errorf("mid-PR: %s", got)
+	}
+}

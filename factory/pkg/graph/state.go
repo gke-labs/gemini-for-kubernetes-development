@@ -41,6 +41,12 @@ type State struct {
 	// block stops naming them. A label a person put on first is not the
 	// graph's, and stays.
 	PRLabels map[int][]string `json:"prLabels,omitempty"`
+	// Assessed is that the graph has run its v1alpha2 assessments over
+	// this parent once. That first pass - a file migrated to v1alpha2 under
+	// a running parent - adopts a handed-over PR's grade label as its last
+	// step's grade (the old assess rules' grade) rather than asking again;
+	// after it, a label with no grade recorded is not the graph's.
+	Assessed bool `json:"assessed,omitempty"`
 }
 
 // ParseState reads the state block from a status comment; the zero State

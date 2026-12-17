@@ -2,7 +2,7 @@
 
 | Metadata | Details |
 | :--- | :--- |
-| **Status** | Building. Step 1 (#2312): the v1alpha2 reader. Step 2 (#2313): §6, handed-over PRs. §5 assessment: 3a (#2315) the `graph-assess` rule; 3b (#2316) step `assess`, asking, grades and `pass`; 3c (#2317) the grade label, `on-fail: needs-human`, the override, and an assessment always a gate (`pass` defaults to `[good]`). Next: `on-fail: fix`, then `factory graph migrate`. |
+| **Status** | Building. Step 1 (#2312): the v1alpha2 reader. Step 2 (#2313): §6, handed-over PRs. §5 assessment: 3a (#2315) the `graph-assess` rule; 3b (#2316) step `assess`, asking, grades and `pass`; 3c (#2317) the grade label, `on-fail: needs-human`, the override, and an assessment always a gate (`pass` defaults to `[good]`). Step 4: `factory graph migrate` (§8), and a block's `grouped`/`gates` ignored on a v1alpha2 graph. Next: `on-fail: fix`; KCC's migration. |
 | **Created** | 2026-12-16 |
 | **Builds on** | [issue-graph.md](issue-graph.md) (v1alpha1: steps, `after`, grouping, `requires`), [issue-graph-plans.md](issue-graph-plans.md), [watch-rules.md](watch-rules.md) |
 | **Scope** | `factory/pkg/graph`, the watch's graph subcontroller, `factory graph` CLI; KCC's `.agents/graphs` and `.agents/watch/assess-*` |
@@ -120,7 +120,7 @@ Validation, beyond v1alpha1's (issue-graph.md §4.4):
 * `checkpoint` only on a PR's last step (it acts when the PR merges).
 * A PR whose last step has no `assess` is valid, with a warning from `factory graph validate`: it gets no merge grade, so it doesn't auto-merge.
 * Templates' `step "<id>"` may name any step in a PR this step's PR is `after` (directly or not), or an earlier step in its own PR.
-* `grouped`, `gates` in a parent's block naming a v1alpha2 graph: error, "PRs are defined in the graph file".
+* `grouped`, `gates` in a parent's block naming a v1alpha2 graph: ignored, the file says its PRs. Not an error: parents started under v1alpha1 carry them until §9 strips them, and a file migrated in place (§8) must not make them invalid.
 
 ### 4.3 What a step waits for
 
@@ -245,7 +245,7 @@ What must line up for a change to carry open parents over: **step ids** (a remov
    - rewrites the file as v1alpha2 **in place, same step ids, same params**, with one grouping (KCC's choice per graph);
    - adds `assess` to steps (on each PR's last step for its merge grade, mid-PR where a step should be graded before the next builds on it), and deletes that graph's `.agents/watch/assess-*` rules (and their `-stale` companions) and every `requires`, so the old rules and the factory never both grade;
    - is checked with `factory graph migrate --file <new file> --open-parents` before merging.
-4. **Watch the first passes:** orphans (should be none), the burst of assessments on open PRs whose grade labels were taken off, PRs handed over by splits.
+4. **Watch the first passes:** orphans (should be none), grades adopted, PRs handed over by splits. The first v1alpha2 pass over a parent adopts a handed-over PR's single grade label (the old rules' grade, kept at head by their `-stale` rules) as its last step's grade at head, `from=label` in the keyed comment, instead of asking again - so migrating doesn't re-run, and take the labels off, every handed-over PR's assessment. Once per parent (state `assessed`); never mid-PR.
 
 `factory graph migrate --file F [--open-parents | <parent>...]` is the reconciler's dry run against a candidate file. Per parent it prints which steps continue or open which PR, PRs handed over early, grade labels taken off, assessments queued, and anything that wouldn't line up (missing step ids, unknown params). Run against all open parents with no `--file`, it lists what still uses v1alpha1 (§9).
 
