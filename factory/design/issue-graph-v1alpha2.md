@@ -2,7 +2,7 @@
 
 | Metadata | Details |
 | :--- | :--- |
-| **Status** | Building. Step 1 (#2312): the v1alpha2 reader. Step 2: §6, a started PR ends where its children's markers say. Next: §5 assessment, `factory graph migrate`. |
+| **Status** | Building. Step 1 (#2312): the v1alpha2 reader. Step 2 (#2313): §6, handed-over PRs. Next: §5 assessment - 3a the `graph-assess` rule, 3b step `assess` and grades, 3c the label and `on-fail` - then `factory graph migrate`. |
 | **Created** | 2026-12-16 |
 | **Builds on** | [issue-graph.md](issue-graph.md) (v1alpha1: steps, `after`, grouping, `requires`), [issue-graph-plans.md](issue-graph-plans.md), [watch-rules.md](watch-rules.md) |
 | **Scope** | `factory/pkg/graph`, the watch's graph subcontroller, `factory graph` CLI; KCC's `.agents/graphs` and `.agents/watch/assess-*` |
@@ -22,27 +22,31 @@ spec:
   params: [...]
   prs:
     - id: foundation
-      assess: {recipe: assess-brownfield-types}            # the merge grade, at handover
       steps:                                               # in order, each pushing to this PR
         - {id: types, no-change: ok, title: ..., body: ...}
         - {id: identity, no-change: ok, title: ..., body: ...}
-        - {id: fuzzer, title: ..., body: ...}
+        - id: fuzzer
+          assess: {recipe: assess-brownfield-types}        # the PR's last step: its merge grade
+          title: ...
+          body: ...
     - id: direct
       after: [foundation]                                  # starts once foundation has merged
-      assess: {recipe: assess-brownfield-validate-promotion}
       steps:
         - id: mockgcp
-          assess: {recipe: assess-brownfield-mockgcp, pass: [good, fair]}   # gates the next step
+          assess: {recipe: assess-brownfield-mockgcp, pass: [good, fair]}   # mid-PR: gates the next step
           title: ...
           body: ...
         - {id: controller, title: ..., body: ...}
-        - {id: validate-promotion, title: ..., body: ...}
+        - id: validate-promotion
+          assess: {recipe: assess-brownfield-validate-promotion}            # the merge grade
+          title: ...
+          body: ...
 ```
 
 - **The DAG is between PRs.** `after` names PRs and means *merged* (or closed needing no change), as `after` always meant for ungrouped steps.
 - **Inside a PR, steps run in the order written.** A step is still a child issue with its own title, body and fix session; the PR groups step issues onto one branch and one merge.
 - **The parent issue only names the graph and its params.** `grouped`, `gates` and `group-gate` are gone: a different grouping is a different graph file.
-- **Assessment is part of the graph.** A PR's `assess` grades the whole PR at handover; that grade is what auto-merge reads. A step's `assess` with `pass` decides whether the next step in the same PR may start. The factory runs both, records each grade against the step and the head it graded, and owns the PR's grade label.
+- **Assessment is part of the graph, on steps.** A step's `assess` grades that step's push. Mid-PR, with `pass`, it decides whether the next step in the same PR may start; on a PR's last step it is the PR's merge grade, which auto-merge reads. Because it is on the step, regrouping keeps it: joining two PRs turns a merge grade into a mid-PR gate, splitting one turns a gate into a merge grade. The factory runs it, records each grade with the head it graded, and owns the PR's grade label.
 
 v1alpha1 files keep working unchanged (§7). Graphs move to v1alpha2 by rewriting their file in place, with no wait for open parents to finish (§8).
 
@@ -91,7 +95,6 @@ The root cause of the first five is the same: the PR boundaries, and so what eac
 | `prs[].id` | Unique across PRs **and** steps. Names the PR in `after`. |
 | `prs[].after` | PR ids that must have merged (or closed needing no change, or been skipped) before this PR's first step starts. A DAG: unknown ids and cycles are invalid. |
 | `prs[].steps` | One or more steps, run in the order written (§4.2). Always a list, even of one: a PR and a step never share fields. |
-| `prs[].assess` | Optional. `{recipe: <name>}`: the merge grade, graded once the PR is handed over (§5.2). |
 | `prs[].requires` | Optional `labels: {all, any}`, checked on the PRs this one is `after`, for judgements a **person** makes with a label. Not for assessments (use `assess`). |
 | `finally` | Unchanged: one step, its own PR, once every PR is done. |
 | `maxActive` | Unchanged: active steps. Steps in a PR run one at a time, so this is also open PRs. |
@@ -115,7 +118,7 @@ Added:
 Validation, beyond v1alpha1's (issue-graph.md §4.4):
 * A PR with more than one step has only `then: fix` steps (a planned or asked step is its own PR).
 * `checkpoint` only on a PR's last step (it acts when the PR merges).
-* A step's `pass` only on a step that is not its PR's last (the merge, not `pass`, gates what comes after a PR).
+* A PR whose last step has no `assess` is valid, with a warning from `factory graph validate`: it gets no merge grade, so it doesn't auto-merge.
 * Templates' `step "<id>"` may name any step in a PR this step's PR is `after` (directly or not), or an earlier step in its own PR.
 * `grouped`, `gates` in a parent's block naming a v1alpha2 graph: error, "PRs are defined in the graph file".
 
@@ -153,48 +156,50 @@ A plan's Breakdown (issue-graph-plans.md) is read in the v1alpha2 shape when it 
 
 ## 5. Assessment
 
-### 5.1 Step assessment (`steps[].assess`)
+### 5.1 A step's `assess`
 
 ```yaml
 - id: mockgcp
   assess:
     recipe: assess-brownfield-mockgcp
-    pass: [good, fair]     # optional
+    pass: [good, fair]     # optional; has an effect mid-PR only
     on-fail: needs-human   # needs-human (default) | fix
 ```
 
-- **When.** Once the step has pushed and the PR is ready as in §4.3 (so the step's review, when it has one, comes first). Graded at that head.
-- **`pass`.** The grades that let the next step in the PR start. Without `pass` the grade is recorded and shown, and nothing waits on it.
-- **`on-fail`.** When the grade is not in `pass`:
-  - `needs-human`: `<trigger>/needs-human` on the step's issue; the status says what it waits for. A person can re-run the step's fix, or override (§5.4).
+`assess` is on steps only. It grades the step's push; where the step sits in its PR decides when, and what the grade gates:
+
+| The step is | Assessed | The grade gates |
+| :--- | :--- | :--- |
+| **Mid-PR** | Once it has pushed and the PR is ready as in §4.3 (green, mergeable, no feedback waiting, reviewed at head when the step has `review`) - a draft, without `ready-for-human`. | The next step in the PR: it starts only on a grade in `pass`. Without `pass`, nothing waits; the grade is recorded and shown. |
+| **Its PR's last** (a PR of one step included) | At handover: the PR has `ready-for-human`. | The merge: it is the PR's **merge grade**, what auto-merge reads. `pass` has no effect (what comes after a PR waits for the merge). |
+
+- **Regrouping keeps every grade.** Two PRs joined into one: the first PR's last step's merge grade becomes a mid-PR gate (with its `pass`). One PR split in two: a mid-PR gate becomes the first PR's merge grade. No field moves, and no file becomes invalid.
+- **A PR whose last step has no `assess`** gets no merge grade and doesn't auto-merge: people merge it. Earlier steps' grades are not at its final head, so they never stand in. `factory graph validate` warns.
+- **The merge grade grades the whole PR.** A last step's recipe should read the PR's whole change, not only its step's commits: everything in the PR merges on its grade. (KCC's `assess-brownfield-validate-promotion` already carries findings from earlier steps forward.)
+- **`on-fail`**, when a grade fails - mid-PR, not in `pass`; on a last step, not in `pass` if given, else `poor` (a `fair` merge grade doesn't fail, it just doesn't auto-merge):
+  - `needs-human`: `<trigger>/needs-human` on the step's issue; the status says what it waits for. A person can re-run the step's fix, or override (§5.3).
   - `fix`: the assessment comment goes to the step's fix as feedback (a revise on the same PR, in the same sandbox), and the step is assessed again at the new head; after `max-attempts` (default 2) it falls back to `needs-human`.
-- **Any push** (a care fix, a rebase) makes the grade stale: the next step waits for a grade at the new head. With `pass` this re-runs the assessment.
+- **Any push** (a care fix, a rebase) makes a grade stale: a grade counts only at the head it graded. Mid-PR, the next step waits for a grade at the new head; at handover, the merge grade is asked for again once the PR is ready again.
 
-### 5.2 PR assessment (`prs[].assess`)
+### 5.2 Running it: the reconciler asks, a built-in rule runs, GitHub keeps the grade
 
-- **When.** Once the PR's last step has pushed and the PR is handed over (`ready-for-human`). Graded at that head; any later push re-grades it.
-- **What it grades.** The whole PR. Its recipe gets the PR's earlier step grades as an input (`step_grades`: `mockgcp=good controller=fair`), so findings carried from earlier steps count without digging through comments. (KCC's `assess-brownfield-validate-promotion` already carries them forward from comments.)
-- **What it's for.** The PR's grade label, which auto-merge reads (§5.3). It gates nothing in the graph: what comes after a PR waits for the merge.
-- **No `assess`.** The PR gets no grade label and so doesn't auto-merge: people merge it. Never a step's grade instead.
-- A PR of one step with both a step `assess` and a PR `assess` is graded once when both recipes are the same; otherwise both run.
+A rule's recipe is fixed (`run.recipe` is a literal) and the graph reconciler only reads GitHub, so an assessment goes through the PR:
 
-### 5.3 Who runs it, where grades live, the label
+1. **The reconciler asks.** When a step's assessment is due (§5.1) and its PR has no grade for that step at its head, it
+   - writes a keyed comment on the PR (`<!-- factory:comment key=graph-assess v=N -->`, one per PR, edited in place) carrying `<!-- factory:graph-assess step=mockgcp recipe=assess-brownfield-mockgcp head=<sha> -->`,
+   - takes any `overseer/assessment/*` label off the PR, and
+   - labels the PR `<trigger>/graph-assess`.
+2. **The built-in `graph-assess` rule runs it.** It triggers on that label; its recipe is the placeholder `{{graph-assess-recipe}}`, which the PR scanner fills from the keyed comment it reads with the PR's comments (a recipe the comment names that the repository doesn't have fails the task). It applies the recipe's comment and label actions, as KCC's assess rules do today, and takes the trigger label off when the task ends either way. It keeps the safety net `checks: green` and `feedback: none` (a red PR is never assessed), allows drafts, and has the usual dedupe by head, cooldown and give-up.
+3. **The reconciler records the grade.** The trigger label is gone, the PR's head is the one asked for, and an `overseer/assessment/<grade>` label is on the PR - this run's, since the reconciler took the old one off when it asked: it edits the keyed comment to `<!-- factory:graph-grade step=mockgcp head=<sha> grade=good -->` (one line per step graded at the PR). Trigger label gone and no grade label: the run failed; the reconciler asks again, and the rule's cooldown and give-up pace it.
+4. **`pass` and the merge grade read that comment.** A grade counts only while its head is the PR's head.
 
-- **Running.** The graph reconciler doesn't run recipes. It records the assessment due (`{step|pr, recipe, head}`) and the watch's built-in `graph-assess` rule runs it on the PR - one task per PR, deduped by head and cooldown like any PR rule - with the recipe's comment action applied (the assessment is posted as today).
-- **The grade** is the `overseer/assessment/<grade>` label in the run's task output, read from the run, not the PR. It is recorded in the parent's state, per step or PR, with the head it graded:
+Grades live on the PR, in one keyed comment, next to the work they grade - visible to people, naturally per head - not in the parent's state.
 
-  ```
-  <!-- factory:graph-state {..., "grades":{"mockgcp":{"grade":"good","head":"4c0d2ded","run":"..."},
-                                         "direct":{"grade":"good","head":"91ab03ce","run":"..."}}} -->
-  ```
+### 5.3 The label, and people
 
-  Old code ignores the field. A grade is used only while its `head` is the PR's head.
-- **The PR's label** (`overseer/assessment/<grade>`) is the factory's: set from the latest grade recorded at the PR's current head - mid-PR, a step's; after handover, the PR's - and taken off on any push. On a v1alpha2 graph's PRs, a grade label the factory didn't record is taken off. `.agents/watch/auto-merge.yaml` doesn't change; mid-PR grades can't merge anything because the PR is a draft without `ready-for-human`.
-
-### 5.4 People
-
-- **Override.** A maintainer can let the next step start despite a failing grade by adding `<trigger>/assessment-override` to the step's issue; the status records who. (Labelling the PR `good` by hand does nothing: the factory owns that label.)
-- **Re-assess.** Taking the grade off the step (`factory graph assess --again <parent> <step>`) queues it again.
+- **The PR's label** (`overseer/assessment/<grade>`) is the factory's: on any push the reconciler takes it off (the grade is no longer at head); after a run it is the run's. On a v1alpha2 graph's PRs a grade label with no grade recorded at the PR's head is taken off. `.agents/watch/auto-merge.yaml` doesn't change; a mid-PR grade can't merge anything (the PR is a draft without `ready-for-human`).
+- **Override.** A maintainer lets the next step start despite a failing grade by adding `<trigger>/assessment-override` to the step's issue; the status records who. (Labelling the PR `good` by hand does nothing: the label is the factory's.)
+- **Re-assess.** Taking the step's grade line out of the keyed comment queues it again.
 
 ---
 
@@ -238,7 +243,7 @@ What must line up for a change to carry open parents over: **step ids** (a remov
 2. **Upgrade the overseer.** Nothing should change on open parents; watch a few graph passes.
 3. **One KCC PR per graph, smallest first** - tf-field (13 open parents), brownfield (15), greenfield (76). Each PR:
    - rewrites the file as v1alpha2 **in place, same step ids, same params**, with one grouping (KCC's choice per graph);
-   - adds `assess` to steps and PRs, and deletes that graph's `.agents/watch/assess-*` rules (and their `-stale` companions) and every `requires`, so the old rules and the factory never both grade;
+   - adds `assess` to steps (on each PR's last step for its merge grade, mid-PR where a step should be graded before the next builds on it), and deletes that graph's `.agents/watch/assess-*` rules (and their `-stale` companions) and every `requires`, so the old rules and the factory never both grade;
    - is checked with `factory graph migrate --file <new file> --open-parents` before merging.
 4. **Watch the first passes:** orphans (should be none), the burst of assessments on open PRs whose grade labels were taken off, PRs handed over by splits.
 
@@ -268,6 +273,9 @@ Markers and parent state need no cleanup.
 | **`pr:` on each step, `after` between steps** | `after` would mean "merged" or "continue" depending on where the other step's work lands, and a step could wait on another PR while its own is half done (interleaving). |
 | **Named layouts in the file, picked by the parent** | Brings back per-parent grouping under another name. |
 | **`at-head: true` on v1alpha1 `requires`** | Fixes the stale-grade race only; leaves the wiring, the missing stale rules and the merge-grade owner. |
+| **`assess` on PRs** (a merge grade per PR, beside step gates) | Joining two PRs leaves one merge grade with nowhere to go, splitting one leaves a PR without; and a last step with both needs an overlap rule. On steps, the last step's grade is the merge grade, whatever the grouping. |
+| **One `assess` per PR, no mid-PR gates** | Simplest, but grading a step before the next builds on it then costs a merge (a human review and the merge queue), and a graph regrouped from two PRs to one would lose the first PR's grade. |
+| **Grades in the parent's state, read from the run** | The reconciler only reads GitHub; a keyed comment on the PR keeps the grade next to the work, per head, visible. |
 | **Only step `assess` + factory-owned label in v1alpha1** | Most of §5's correctness for less work, but per-parent grouping stays, so the merge grade still has no owner. |
 | **Fix KCC's rules only** (types stale rule, conditions, brownfield gate after mockgcp) | Fixes today's bugs; the next graph's rules can get them wrong the same way. Worth doing now regardless, on v1alpha1. |
 | **One child issue per PR** | Fewer issues, but the `fix` rule, `no-change` closure and per-step review all key off the step's issue. Later, if wanted. |
@@ -279,7 +287,7 @@ Markers and parent state need no cleanup.
 
 * Loader: every v1alpha1 layout on KCC today (the seven in §2) converts to the PRs v1alpha1 runs - table tests, one per layout, plus `done` receipts and no-change steps.
 * Reconcile on the one model: §4.3 readiness; §5 grades, `pass`, `on-fail` (both), stale on push, override; §6 every row and the three boundary cases.
-* Grade label: set at head, taken off on push, foreign grade labels taken off, the PR's grade after handover.
+* Grade label: set at head, taken off on push, foreign grade labels taken off, the last step's grade as the merge grade; regrouping 2 → 1 and 1 → 2 PRs keeps every grade.
 * `factory graph validate` for v1alpha2's rules (§4.2) and `migrate` against fixtures.
 * End to end on a scratch repo: a two-PR graph, the second PR of two steps with a `pass` gate, a `poor` then `good` grade, auto-merge on the PR grade.
 
@@ -292,8 +300,8 @@ Markers and parent state need no cleanup.
 | Where grouping is decided | **Only in the graph file.** No per-parent grouping, no layouts. |
 | What `after` means | **Merged**, between PRs. |
 | Steps inside a PR | Run in the order written; still child issues with `title` and `body`. |
-| Merge grade | The PR's `assess`, graded at handover over the whole PR. No `assess`, no auto-merge. |
-| Grades | Per step / PR, per head, in the parent's state; the PR's label is the factory's. |
-| Who runs assessments | A built-in watch rule, queued by the reconciler. |
+| Where `assess` lives | **On steps only**, so regrouping keeps it. Mid-PR with `pass`: gates the next step. A PR's last step: its merge grade. No `assess` on the last step, no auto-merge. |
+| Grades | Per step, per head, in a keyed comment on the PR; the PR's label is the factory's. |
+| Who runs assessments | The reconciler asks (keyed comment + `<trigger>/graph-assess`); the built-in `graph-assess` rule runs the recipe the comment names (`{{graph-assess-recipe}}`). |
 | File changes on open parents | Live; started work follows markers, the rest the file. Isolation by a new file name. |
 | v1alpha1 | Read and converted to the same model until §9; no new features. |
