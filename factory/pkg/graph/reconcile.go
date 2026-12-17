@@ -769,9 +769,9 @@ func unmetAssessment(s *Spec, prev string, canonical map[string]Child, trigger s
 		return ""
 	}
 	st := s.Step(prev)
-	// No gate: no pass, a maintainer's override, or the step closed
+	// No gate: no assess, a maintainer's override, or the step closed
 	// without a push of its own (nothing of its to grade).
-	if st == nil || !st.Assess.Gates() || !canonical[prev].Open || containsFold(canonical[prev].Labels, trigger+"/"+OverrideLabel) {
+	if st == nil || st.Assess == nil || !canonical[prev].Open || containsFold(canonical[prev].Labels, trigger+"/"+OverrideLabel) {
 		return ""
 	}
 	pr := canonical[prev].Assess
@@ -782,8 +782,8 @@ func unmetAssessment(s *Spec, prev string, canonical map[string]Child, trigger s
 	switch {
 	case !ok:
 		return fmt.Sprintf("the assessment of step %s on #%d", prev, pr.Number)
-	case !st.Assess.Passes(grade, false):
-		return fmt.Sprintf("step %s graded %s on #%d, not one of %s", prev, grade, pr.Number, strings.Join(st.Assess.Pass, ", "))
+	case !st.Assess.Passes(grade):
+		return fmt.Sprintf("step %s graded %s on #%d, not one of %s", prev, grade, pr.Number, strings.Join(st.Assess.PassGrades(), ", "))
 	}
 	return ""
 }
@@ -821,7 +821,7 @@ func assessments(s *Spec, ids []string, canonical map[string]Child, trigger stri
 		}
 		if g, ok := pr.Comment.GradeAt(id, pr.Head); ok {
 			if c.Open {
-				out = append(out, onFail(st, id, next == "", g, c, trigger)...)
+				out = append(out, onFail(st, id, g, c, trigger)...)
 			}
 			continue
 		}
@@ -830,7 +830,7 @@ func assessments(s *Spec, ids []string, canonical map[string]Child, trigger stri
 		grade := gradeLabel(pr.Labels, trigger)
 		// Asked at the head: the run is seen through - waited for,
 		// recorded, or asked again - even once the next step has started
-		// (a step without pass does not hold it).
+		// (a maintainer's override let it).
 		switch {
 		case asked && containsFold(pr.Labels, asking):
 			// Queued or running.
@@ -871,18 +871,17 @@ func assessments(s *Spec, ids []string, canonical map[string]Child, trigger stri
 }
 
 // onFail is what a step's grade at its PR's head does to the step's child
-// (Assess.OnFail, needs-human the only one so far): a failing grade -
-// mid-PR, not in pass; on the PR's last step, not in pass if given, else
-// poor - labels it <trigger>/needs-human, unless a maintainer overrode it
+// (Assess.OnFail, needs-human the only one so far): a failing grade - not
+// in pass, good when pass is not given - labels it <trigger>/needs-human, unless a maintainer overrode it
 // (<trigger>/assessment-override); a passing one takes that label off.
-func onFail(st *Step, id string, last bool, grade string, c Child, trigger string) []Action {
+func onFail(st *Step, id string, grade string, c Child, trigger string) []Action {
 	label := trigger + "/" + NeedsHumanLabel
 	has := containsFold(c.Labels, label)
-	fails := !st.Assess.Passes(grade, last) && !containsFold(c.Labels, trigger+"/"+OverrideLabel)
+	fails := !st.Assess.Passes(grade) && !containsFold(c.Labels, trigger+"/"+OverrideLabel)
 	switch {
 	case fails && !has:
 		return []Action{{Kind: ActFlagAssessment, Step: id, Issue: c.Number, Of: c.Assess.Number, Grade: grade, Labels: []string{label}}}
-	case !fails && has && st.Assess.Passes(grade, last):
+	case !fails && has && st.Assess.Passes(grade):
 		return []Action{{Kind: ActClearAssessment, Step: id, Issue: c.Number, Of: c.Assess.Number, Grade: grade, Labels: []string{label}}}
 	}
 	return nil

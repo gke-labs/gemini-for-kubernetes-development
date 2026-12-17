@@ -274,7 +274,8 @@ func TestAssessLabelsAndOnFail(t *testing.T) {
 		t.Errorf("asked at head: %s", got)
 	}
 
-	// The last step graded poor (no pass): its child flagged; fair is no failure.
+	// The last step graded poor, or fair (no pass: only good passes): its
+	// child flagged; with fair in pass, fair is no failure.
 	poor := pr
 	poor.Labels = []string{"overseer/ready-for-human", "overseer/assessment/poor"}
 	poor.Comment = AssessComment{Grades: []Grade{{Step: "mockgcp", Head: h1, Grade: GradeGood}, {Step: "vp", Head: h1, Grade: GradePoor}}}
@@ -284,8 +285,14 @@ func TestAssessLabelsAndOnFail(t *testing.T) {
 	fair := poor
 	fair.Labels = []string{"overseer/ready-for-human", "overseer/assessment/fair"}
 	fair.Comment.Grades[1].Grade = GradeFair
-	if got := acts(run(all(fair))); got != "" {
+	if got := acts(run(all(fair))); got != "flag-assessment:vp#103[overseer/needs-human]" {
 		t.Errorf("last step fair: %s", got)
+	}
+	relaxed := parseValid(t, strings.Replace(assessGraph, "assess: {recipe: assess-vp}", "assess: {recipe: assess-vp, pass: [good, fair]}", 1))
+	o := groupedObserved(relaxed, withFirst(all(fair)))
+	o.Grouped = true
+	if got := acts(Reconcile(o)); got != "" {
+		t.Errorf("last step fair, fair in pass: %s", got)
 	}
 
 	// Mid-PR poor, flagged already: nothing more; a passing grade at a new
@@ -305,7 +312,7 @@ func TestAssessLabelsAndOnFail(t *testing.T) {
 }
 
 // A mid-PR grade's label comes off as it is recorded (only the merge grade
-// stays); a step without pass is recorded after the next step started; a
+// stays); a run asked for is recorded after an override started the next step; a
 // gating step closed with no push of its own holds nothing; and a PR's
 // last step closed with no push is graded at handover on the PR.
 func TestAssessRecordAndNoChange(t *testing.T) {
@@ -330,15 +337,22 @@ func TestAssessRecordAndNoChange(t *testing.T) {
 		t.Errorf("last step record: %+v", r.Actions)
 	}
 
-	// No pass: the ask and the next step go together, and the grade is
-	// still recorded once the next step has started.
+	// No pass is still a gate (good only): fair holds the next step.
 	noPass := parseValid(t, strings.Replace(assessGraph, ", pass: [good, fair]", "", 1))
 	ready := AssessPR{Number: 500, Head: h1, Draft: true}
-	if got := strings.Join(kinds(run(noPass, map[string][]Child{"mockgcp": {assessed(ready)(inPR(open(101), 500, true))}})), ","); got != "ask-assessment:mockgcp,create-child:controller" {
+	if got := strings.Join(kinds(run(noPass, map[string][]Child{"mockgcp": {assessed(ready)(inPR(open(101), 500, true))}})), ","); got != "ask-assessment:mockgcp" {
 		t.Errorf("no pass, ready: %s", got)
 	}
-	if got := strings.Join(kinds(run(noPass, map[string][]Child{"mockgcp": {assessed(ended)(inPR(open(101), 500, true))}, "controller": {open(102)}})), ","); got != "record-grade:mockgcp" {
-		t.Errorf("no pass, controller started: %s", got)
+	fairAt := AssessPR{Number: 500, Head: h1, Draft: true, CommentID: 9, Comment: graded("mockgcp", h1, GradeFair)}
+	if got := strings.Join(kinds(run(noPass, map[string][]Child{"mockgcp": {assessed(fairAt)(inPR(open(101), 500, true))}})), ","); got != "flag-assessment:mockgcp" {
+		t.Errorf("no pass, fair: %s", got)
+	}
+	// Overridden while asked: the next step started, and the run is still
+	// recorded.
+	over := assessed(ended)(inPR(open(101), 500, true))
+	over.Labels = append(over.Labels, "overseer/assessment-override")
+	if got := strings.Join(kinds(run(s, map[string][]Child{"mockgcp": {over}, "controller": {open(102)}})), ","); got != "record-grade:mockgcp" {
+		t.Errorf("overridden while asked: %s", got)
 	}
 
 	// mockgcp (pass) closed with no change: controller starts.

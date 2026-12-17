@@ -2,7 +2,7 @@
 
 | Metadata | Details |
 | :--- | :--- |
-| **Status** | Building. Step 1 (#2312): the v1alpha2 reader. Step 2 (#2313): §6, handed-over PRs. §5 assessment: 3a (#2315) the `graph-assess` rule; 3b (#2316) step `assess`, asking, grades and `pass`; 3c the grade label, `on-fail: needs-human` and the override. Next: `on-fail: fix`, then `factory graph migrate`. |
+| **Status** | Building. Step 1 (#2312): the v1alpha2 reader. Step 2 (#2313): §6, handed-over PRs. §5 assessment: 3a (#2315) the `graph-assess` rule; 3b (#2316) step `assess`, asking, grades and `pass`; 3c (#2317) the grade label, `on-fail: needs-human`, the override, and an assessment always a gate (`pass` defaults to `[good]`). Next: `on-fail: fix`, then `factory graph migrate`. |
 | **Created** | 2026-12-16 |
 | **Builds on** | [issue-graph.md](issue-graph.md) (v1alpha1: steps, `after`, grouping, `requires`), [issue-graph-plans.md](issue-graph-plans.md), [watch-rules.md](watch-rules.md) |
 | **Scope** | `factory/pkg/graph`, the watch's graph subcontroller, `factory graph` CLI; KCC's `.agents/graphs` and `.agents/watch/assess-*` |
@@ -46,7 +46,7 @@ spec:
 - **The DAG is between PRs.** `after` names PRs and means *merged* (or closed needing no change), as `after` always meant for ungrouped steps.
 - **Inside a PR, steps run in the order written.** A step is still a child issue with its own title, body and fix session; the PR groups step issues onto one branch and one merge.
 - **The parent issue only names the graph and its params.** `grouped`, `gates` and `group-gate` are gone: a different grouping is a different graph file.
-- **Assessment is part of the graph, on steps.** A step's `assess` grades that step's push. Mid-PR, with `pass`, it decides whether the next step in the same PR may start; on a PR's last step it is the PR's merge grade, which auto-merge reads. Because it is on the step, regrouping keeps it: joining two PRs turns a merge grade into a mid-PR gate, splitting one turns a gate into a merge grade. The factory runs it, records each grade with the head it graded, and owns the PR's grade label.
+- **Assessment is part of the graph, on steps.** A step's `assess` grades that step's push. Mid-PR it decides whether the next step in the same PR may start (an assessment is always a gate; `pass`, default `[good]`, only relaxes it); on a PR's last step it is the PR's merge grade, which auto-merge reads. Because it is on the step, regrouping keeps it: joining two PRs turns a merge grade into a mid-PR gate, splitting one turns a gate into a merge grade. The factory runs it, records each grade with the head it graded, and owns the PR's grade label.
 
 v1alpha1 files keep working unchanged (§7). Graphs move to v1alpha2 by rewriting their file in place, with no wait for open parents to finish (§8).
 
@@ -127,7 +127,7 @@ Validation, beyond v1alpha1's (issue-graph.md §4.4):
 | Step | Starts when |
 | :--- | :--- |
 | First in its PR | Every PR in the PR's `after` is done, and the PR's `requires` labels are there. |
-| Later in its PR | The step before has pushed to the PR and the PR is ready as the `ready` rule would hand it to people (green, mergeable, no feedback waiting, reviewed at head when the step has `review`) - as v1alpha1 §4.9 - **and**, if the step before has `assess` with `pass`, its grade at the PR's current head is in `pass`. A `no-change: ok` step that closed without a commit is passed over. |
+| Later in its PR | The step before has pushed to the PR and the PR is ready as the `ready` rule would hand it to people (green, mergeable, no feedback waiting, reviewed at head when the step has `review`) - as v1alpha1 §4.9 - **and**, if the step before has `assess`, its grade at the PR's current head is in `pass` (default `[good]`). A `no-change: ok` step that closed without a commit is passed over. |
 
 ### 4.4 A plan's DAG
 
@@ -162,7 +162,7 @@ A plan's Breakdown (issue-graph-plans.md) is read in the v1alpha2 shape when it 
 - id: mockgcp
   assess:
     recipe: assess-brownfield-mockgcp
-    pass: [good, fair]     # optional; has an effect mid-PR only
+    pass: [good, fair]     # optional, default [good]: the grades that pass
     on-fail: needs-human   # needs-human (default) | fix
 ```
 
@@ -170,13 +170,13 @@ A plan's Breakdown (issue-graph-plans.md) is read in the v1alpha2 shape when it 
 
 | The step is | Assessed | The grade gates |
 | :--- | :--- | :--- |
-| **Mid-PR** | Once it has pushed and the PR is ready as in §4.3 (green, mergeable, no feedback waiting, reviewed at head when the step has `review`) - a draft, without `ready-for-human`. | The next step in the PR: it starts only on a grade in `pass`. Without `pass`, nothing waits; the grade is recorded and shown. |
-| **Its PR's last** (a PR of one step included) | At handover: the PR has `ready-for-human`. | The merge: it is the PR's **merge grade**, what auto-merge reads. `pass` has no effect (what comes after a PR waits for the merge). |
+| **Mid-PR** | Once it has pushed and the PR is ready as in §4.3 (green, mergeable, no feedback waiting, reviewed at head when the step has `review`) - a draft, without `ready-for-human`. | The next step in the PR: it starts only on a grade in `pass` (default `[good]`). A step that closed without a push of its own has nothing to grade and holds nothing. |
+| **Its PR's last** (a PR of one step included) | At handover: the PR has `ready-for-human`. | The merge: it is the PR's **merge grade**, what auto-merge reads. A grade not in `pass` fails (`on-fail`). Graded at handover even when the step closed without a push of its own. |
 
 - **Regrouping keeps every grade.** Two PRs joined into one: the first PR's last step's merge grade becomes a mid-PR gate (with its `pass`). One PR split in two: a mid-PR gate becomes the first PR's merge grade. No field moves, and no file becomes invalid.
 - **A PR whose last step has no `assess`** gets no merge grade and doesn't auto-merge: people merge it. Earlier steps' grades are not at its final head, so they never stand in. `factory graph validate` warns.
 - **The merge grade grades the whole PR.** A last step's recipe should read the PR's whole change, not only its step's commits: everything in the PR merges on its grade. (KCC's `assess-brownfield-validate-promotion` already carries findings from earlier steps forward.)
-- **`on-fail`**, when a grade fails - mid-PR, not in `pass`; on a last step, not in `pass` if given, else `poor` (a `fair` merge grade doesn't fail, it just doesn't auto-merge):
+- **`on-fail`**, when a grade fails - not in `pass` (default `[good]`):
   - `needs-human`: `<trigger>/needs-human` on the step's issue; the status says what it waits for. A person can re-run the step's fix, or override (§5.3).
   - `fix`: the assessment comment goes to the step's fix as feedback (a revise on the same PR, in the same sandbox), and the step is assessed again at the new head; after `max-attempts` (default 2) it falls back to `needs-human`.
 - **Any push** (a care fix, a rebase) makes a grade stale: a grade counts only at the head it graded. Mid-PR, the next step waits for a grade at the new head; at handover, the merge grade is asked for again once the PR is ready again.
@@ -300,7 +300,7 @@ Markers and parent state need no cleanup.
 | Where grouping is decided | **Only in the graph file.** No per-parent grouping, no layouts. |
 | What `after` means | **Merged**, between PRs. |
 | Steps inside a PR | Run in the order written; still child issues with `title` and `body`. |
-| Where `assess` lives | **On steps only**, so regrouping keeps it. Mid-PR with `pass`: gates the next step. A PR's last step: its merge grade. No `assess` on the last step, no auto-merge. |
+| Where `assess` lives | **On steps only**, so regrouping keeps it. Always a gate, `pass` (default `[good]`) relaxes it. Mid-PR: gates the next step. A PR's last step: its merge grade. No `assess` on the last step, no auto-merge. |
 | Grades | Per step, per head, in a keyed comment on the PR; the PR's label is the factory's. |
 | Who runs assessments | The reconciler asks (keyed comment + `<trigger>/graph-assess`); the built-in `graph-assess` rule runs the recipe the comment names (`{{graph-assess-recipe}}`). |
 | File changes on open parents | Live; started work follows markers, the rest the file. Isolation by a new file name. |

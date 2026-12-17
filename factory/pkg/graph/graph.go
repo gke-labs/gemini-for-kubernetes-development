@@ -190,19 +190,17 @@ const (
 // Grades are every grade, best first.
 var Grades = []string{GradeGood, GradeFair, GradePoor}
 
-// Passes is whether grade passes: in Pass when it is given; else, on its
-// PR's last step (last), anything but poor, and mid-PR anything (nothing
-// waits on a grade without Pass).
-func (a *Assess) Passes(grade string, last bool) bool {
+// PassGrades are the grades that pass: Pass, good when it is not given.
+// An assessment is always a gate; Pass only relaxes it.
+func (a *Assess) PassGrades() []string {
 	if len(a.Pass) > 0 {
-		return containsFold(a.Pass, grade)
+		return a.Pass
 	}
-	return !last || grade != GradePoor
+	return []string{GradeGood}
 }
 
-// Gates is whether the step's grade holds the next step in its PR: it
-// has Pass.
-func (a *Assess) Gates() bool { return a != nil && len(a.Pass) > 0 }
+// Passes is whether grade passes (PassGrades).
+func (a *Assess) Passes(grade string) bool { return containsFold(a.PassGrades(), grade) }
 
 // Requires is what a step needs, beyond its After steps being done (or in
 // its group's PR), to start.
