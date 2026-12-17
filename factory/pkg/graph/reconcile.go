@@ -97,6 +97,11 @@ type Child struct {
 	// NotPlanned is a closed child closed as not planned or as a
 	// duplicate: its step is skipped.
 	NotPlanned bool
+	// Group and Last are the child's marker's (ChildInfo): its place in a
+	// grouped graph's PR when it was created. In a v1alpha2 graph they,
+	// not the file, decide where a started PR ends (Spec.withMarkerEnds).
+	Group string
+	Last  bool
 	// Linked is whether it is a sub-issue of the parent.
 	Linked    bool
 	Labels    []string
@@ -161,6 +166,12 @@ type GroupPR struct {
 	Author string
 	// Labels are the PR's labels, for a later step's requires.
 	Labels []string
+	// ActedOn is, for a PR its step handed to people (its child made
+	// ungrouped, or its PR's last), that they have moved it towards
+	// merging: approved, in the merge queue, set to merge on its own, or
+	// labelled <trigger>/auto-merge. The step after it then does not push to it
+	// (Spec.withHandedOverEnds): it waits for the merge and opens a new PR.
+	ActedOn bool
 	// Ready is that the step after may start on it: the PR is as the
 	// watch's ready rule would hand it to people, were it not a draft -
 	// green, mergeable, no trusted feedback waiting, and reviewed at its
@@ -256,6 +267,9 @@ type Action struct {
 	// not change a PR on someone's fork, its author may
 	// (Options.MarkReadyAs).
 	As string
+	// Regrouped is, for a group's PR to mark ready, that a v1alpha2 file
+	// now ends the PR at the step that pushed last (Spec.withMarkerEnds).
+	Regrouped bool
 }
 
 // Reconcile decides one pass over a graph: from the steps, the params and
@@ -322,6 +336,11 @@ func Reconcile(o Observed) Result {
 	}
 	slices.Sort(r.Orphans)
 	slices.SortFunc(duplicates, func(a, b Action) int { return a.Issue - b.Issue })
+	// A file that groups a step with the one before it after that step's
+	// PR went to people (a graph regrouped, or grouped late): the PR is
+	// continued and made a draft again - unless they have moved it towards
+	// merging, when it ends there.
+	s = s.withHandedOverEnds(canonical)
 
 	// Steps done outside the graph (the start block's done): succeeded,
 	// with no child - unless one exists already, which wins. A PR receipt
@@ -422,6 +441,19 @@ func Reconcile(o Observed) Result {
 					r.Actions = append(r.Actions, Action{Kind: ActMarkGroupPRReady, Step: st.ID, Issue: pr.Number, As: pr.Author})
 				}
 			}
+		}
+	}
+	// A v1alpha2 graph's file that ends a PR at a step made to go on to
+	// another (its marker grouped, not last): that step's push is the
+	// PR's last, so once it is ready the reconciler marks the PR ready, as
+	// a last step's push would have.
+	if s.HasPRs() {
+		for _, id := range ids {
+			c, ok := canonical[id]
+			if !ok || !c.Open || c.Group == "" || c.Last || c.GroupPR == nil || !c.GroupPR.Ready || s.GroupNext(id) != "" {
+				continue
+			}
+			r.Actions = append(r.Actions, Action{Kind: ActMarkGroupPRReady, Step: id, Issue: c.GroupPR.Number, As: c.GroupPR.Author, Regrouped: true})
 		}
 	}
 	// The parent's labels the template names on the open PRs carrying the

@@ -479,6 +479,33 @@ func prCycle(prs []PR) string {
 	return ""
 }
 
+// withHandedOverEnds is the spec with a group gate at every step whose
+// child handed its PR to people who have since moved it towards merging
+// (GroupPR.ActedOn: approved, queued, set to merge): the step after it
+// waits for the merge and opens a new PR, rather than push commits under a
+// PR on its way in (or have it merge mid-step). Any other handed-over PR
+// is continued and made a draft again, as a grouped graph always has. The
+// spec itself is not changed.
+func (s *Spec) withHandedOverEnds(canonical map[string]Child) *Spec {
+	var out *Spec
+	for i, st := range s.Steps {
+		c, ok := canonical[st.ID]
+		if !ok || st.GroupGate || c.GroupPR == nil || !c.GroupPR.ActedOn {
+			continue
+		}
+		if out == nil {
+			cp := *s
+			cp.Steps = slices.Clone(s.Steps)
+			out = &cp
+		}
+		out.Steps[i].GroupGate = true
+	}
+	if out == nil {
+		return s
+	}
+	return out
+}
+
 // RequiresLabelsAfter is whether a step after the step of id requires
 // labels (Step.Requires): the PR carrying id's work is then read for them,
 // even once id's child has closed.

@@ -69,6 +69,7 @@ func TestV1alpha2RunsAsItsV1alpha1Equivalent(t *testing.T) {
 		"all merged but finally":  {"prepopulate": {closed(101)}, "types": {closed(102)}, "controller": {closed(103)}, "mockgcp": {closed(104)}, "alignment": {closed(105)}},
 		"alignment pushed, draft": {"prepopulate": {closed(101)}, "types": {closed(102)}, "controller": {inPR(open(103), 600, true)}, "mockgcp": {inPR(open(104), 600, true)}, "alignment": {inPR(open(105), 600, true)}},
 	} {
+		children = withMarkers(children)
 		o1 := groupedObserved(v1, children)
 		o2 := groupedObserved(v2, children)
 		o2.Grouped = v2.Grouped()
@@ -203,6 +204,160 @@ func TestSyncV1alpha2(t *testing.T) {
 		o.Issue = 101
 		if p := sync(t, f, o); p.Result.Phase != PhaseInvalid || !strings.Contains(p.Result.Reason, "defines its pull requests") || childOf(f, 101, "prepopulate") != 0 {
 			t.Errorf("%s in the block: phase %s (%s)", name, p.Result.Phase, p.Result.Reason)
+		}
+	}
+}
+
+// withMarkers gives groupedGraph's children the markers the reconciler
+// made them with (groupChild): each group's first step first, the others
+// next, the group's last step last.
+func withMarkers(children map[string][]Child) map[string][]Child {
+	marks := map[string]struct {
+		group string
+		last  bool
+	}{
+		"prepopulate": {GroupFirst, false}, "types": {GroupNext, true},
+		"controller": {GroupFirst, false}, "mockgcp": {GroupNext, false}, "alignment": {GroupNext, true},
+	}
+	out := map[string][]Child{}
+	for id, cs := range children {
+		for _, c := range cs {
+			c.Group, c.Last = marks[id].group, marks[id].last
+			out[id] = append(out[id], c)
+		}
+	}
+	return out
+}
+
+// splitGraph is prsGraph with its first PR split in two: prepopulate and
+// types each a PR of its own.
+var splitGraph = strings.Replace(prsGraph,
+	"    - id: judged\n      steps:\n        - {id: prepopulate, title: P, body: p}\n        - {id: types, title: T, body: t}\n",
+	"    - id: pre\n      steps:\n        - {id: prepopulate, title: P, body: p}\n    - id: judged\n      after: [pre]\n      steps:\n        - {id: types, title: T, body: t}\n", 1)
+
+// A file changed under a running parent (design/issue-graph-v1alpha2.md
+// §6): started work follows its children's markers, the rest the file.
+func TestV1alpha2Regrouped(t *testing.T) {
+	grouped := parseValid(t, prsGraph)
+	split := parseValid(t, splitGraph)
+	if split.PROf("prepopulate") != "pre" {
+		t.Fatalf("splitGraph did not split: %q", split.PROf("prepopulate"))
+	}
+	run := func(s *Spec, children map[string][]Child) Result {
+		o := groupedObserved(s, children)
+		o.Grouped = s.Grouped()
+		return Reconcile(o)
+	}
+	ungrouped := func(c Child) Child { c.Group, c.Last = "", false; return c }
+	first := func(c Child) Child { c.Group, c.Last = GroupFirst, false; return c }
+
+	// An ungrouped parent's step, its PR handed to people, under a file
+	// that groups it with the next: the next continues that PR (its push
+	// makes it a draft again), as a grouped graph always has...
+	r := run(grouped, map[string][]Child{"prepopulate": {ungrouped(inPR(open(101), 500, true))}})
+	if info, _ := createdInfo(t, r, "types"); info.Group != GroupNext || info.PR != 500 || !info.Last {
+		t.Errorf("handed-over PR, untouched: types %+v", info)
+	}
+	// ...unless people have moved it towards merging: then the next waits
+	// for the merge, and opens a PR of its own.
+	locked := ungrouped(inPR(open(101), 500, true))
+	locked.GroupPR.ActedOn = true
+	r = run(grouped, map[string][]Child{"prepopulate": {locked}})
+	if len(r.Actions) != 0 || !strings.HasPrefix(states(r), "prepopulate=Active types=Pending") {
+		t.Errorf("handed-over PR, acted on: %v %s", kinds(r), states(r))
+	}
+	r = run(grouped, map[string][]Child{"prepopulate": {ungrouped(closed(101))}})
+	if info, body := createdInfo(t, r, "types"); info.Group != "" || strings.Contains(body, "## Pull request") {
+		t.Errorf("types after a handed-over PR merged: %+v\n%s", info, body)
+	}
+	// Further on, the steps not started group as the file says: mockgcp
+	// opens the PR alignment continues, after controller's own PR merged.
+	r = run(grouped, map[string][]Child{"prepopulate": {ungrouped(closed(101))}, "types": {ungrouped(closed(102))}, "controller": {ungrouped(closed(103))}})
+	if info, _ := createdInfo(t, r, "mockgcp"); info.Group != GroupFirst {
+		t.Errorf("mockgcp: %+v", info)
+	}
+
+	// A file that splits a started PR: the PR ends at its last made step,
+	// which the reconciler hands over once its push is ready; the next
+	// step waits for the merge.
+	r = run(split, map[string][]Child{"prepopulate": {first(inPR(open(101), 500, true))}})
+	if got := strings.Join(kinds(r), ","); got != "mark-group-pr-ready:prepopulate" {
+		t.Errorf("split, pushed and ready: actions %s", got)
+	} else if a := r.Actions[0]; a.Issue != 500 || a.As != "lovelace-coder-bot" || !a.Regrouped {
+		t.Errorf("split: %+v", a)
+	}
+	if !strings.HasPrefix(states(r), "prepopulate=Active types=Pending") {
+		t.Errorf("split: %s", states(r))
+	}
+	if r = run(split, map[string][]Child{"prepopulate": {first(inPR(open(101), 500, false))}}); len(r.Actions) != 0 {
+		t.Errorf("split, not ready yet: %v", kinds(r))
+	}
+	// The same child under the file it was made for goes on as before.
+	if r = run(grouped, map[string][]Child{"prepopulate": {first(inPR(open(101), 500, true))}}); strings.Join(kinds(r), ",") != "create-child:types" {
+		t.Errorf("unchanged file: %v", kinds(r))
+	}
+}
+
+// The watch's pass reads the PR of a step its file no longer continues,
+// and marks it ready as the PR's last push would have.
+func TestSyncV1alpha2SplitHandsThePROver(t *testing.T) {
+	f := graphtest.New()
+	f.Files[".agents/graphs/gf.yaml"] = prsGraph
+	f.Issues[100] = &graphtest.Issue{Title: "Onboard X", Body: "```factory-graph\ngraph: gf\n```\n", Author: "alice", Assoc: "MEMBER", Open: true}
+	opts := Options{Issue: 100, Trigger: "overseer", BotLogin: "watcher", Pool: []string{"lovelace-coder-bot", "watcher"}}
+	sync(t, f, opts)
+	pre := childOf(f, 100, "prepopulate")
+	f.Issues[500] = &graphtest.Issue{Title: "Prepopulate X", Body: "Fixes #" + strconv.Itoa(pre), Author: "lovelace-coder-bot", Open: true, IsPR: true, Draft: true, Head: "abc123", Checks: []string{"success"}}
+	f.Issues[pre].Refs = []int{500}
+	f.Files[".agents/graphs/gf.yaml"] = splitGraph
+	sync(t, f, opts)
+	if len(f.Readied) != 1 || f.Readied[0] != 500 || childOf(f, 100, "types") != 0 {
+		t.Errorf("readied %v, types #%d", f.Readied, childOf(f, 100, "types"))
+	}
+}
+
+// The pass asks what people did with a handed-over PR before a step goes
+// on in it: approved, queued, set to merge or labelled auto-merge, it is
+// not continued; a draft or one untouched is. v1alpha1 and v1alpha2 alike.
+func TestSyncHandedOverPRActedOn(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		set       func(*graphtest.Issue)
+		continued bool
+	}{
+		{"untouched", func(*graphtest.Issue) {}, true},
+		{"approved", func(p *graphtest.Issue) { p.Approved = true }, false},
+		{"in the merge queue", func(p *graphtest.Issue) { p.InMergeQueue = true }, false},
+		{"set to merge", func(p *graphtest.Issue) { p.AutoMerge = true }, false},
+		{"labelled auto-merge", func(p *graphtest.Issue) { p.Labels = []string{"overseer/auto-merge"} }, false},
+		{"a draft with auto-merge", func(p *graphtest.Issue) { p.Draft, p.Labels = true, []string{"overseer/auto-merge"} }, true},
+	} {
+		for _, format := range []struct{ name, file, block string }{
+			{"v1alpha2", prsGraph, "```factory-graph\ngraph: gf\n```\n"},
+			{"v1alpha1", groupedGraph, "```factory-graph\ngraph: gf\ngrouped: true\n```\n"},
+		} {
+			f := graphtest.New()
+			f.Files[".agents/graphs/gf.yaml"] = format.file
+			// prepopulate made ungrouped (before the graph was grouped), its
+			// PR handed to people.
+			f.Issues[201] = &graphtest.Issue{Title: "P", Body: "p\n\n" + ChildInfo{Parent: 100, Source: "gf", Step: "prepopulate", Depth: 1}.Marker(), Author: "watcher", Open: true}
+			f.Issues[100] = &graphtest.Issue{Title: "Onboard X", Body: format.block, Author: "alice", Assoc: "MEMBER", Open: true, SubIssues: []int{201}}
+			pr := &graphtest.Issue{Title: "Prepopulate X", Body: "Fixes #201", Author: "lovelace-coder-bot", Open: true, IsPR: true, Head: "abc123", Checks: []string{"success"}}
+			tc.set(pr)
+			f.Issues[500] = pr
+			f.Issues[201].Refs = []int{500}
+			sync(t, f, Options{Issue: 100, Trigger: "overseer", BotLogin: "watcher", Pool: []string{"lovelace-coder-bot", "watcher"}})
+			types := childOf(f, 100, "types")
+			if continued := types != 0; continued != tc.continued {
+				t.Errorf("%s, %s: types started %v, want %v", format.name, tc.name, continued, tc.continued)
+				continue
+			}
+			if types == 0 {
+				continue
+			}
+			if m, _ := ParseChildMarker(f.Issues[types].Body); m.Group != GroupNext || m.PR != 500 {
+				t.Errorf("%s, %s: types' marker %+v", format.name, tc.name, m)
+			}
 		}
 	}
 }

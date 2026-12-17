@@ -41,6 +41,10 @@ type GitHub interface {
 	GetPullRequest(ctx context.Context, number int) (*githubv39.PullRequest, error)
 	ListCheckRuns(ctx context.Context, ref string) ([]*githubv39.CheckRun, error)
 	ListStatuses(ctx context.Context, ref string) ([]*githubv39.RepoStatus, error)
+	// PullRequestHandover is what people have done with a PR handed to
+	// them, for the step after it: one approved, queued or set to merge is
+	// not continued (GroupPR.ActedOn).
+	PullRequestHandover(ctx context.Context, number int) (github.PRHandover, error)
 }
 
 var _ GitHub = (*github.Client)(nil)
@@ -390,6 +394,8 @@ func observeChildren(ctx context.Context, gh GitHub, opts Options, o *Observed) 
 			Linked:     slices.Contains(linked, n),
 			Labels:     ref.Labels,
 			Assignees:  ref.Assignees,
+			Group:      m.Group,
+			Last:       m.Last,
 		}
 		isBot := func(login string) bool {
 			return slices.ContainsFunc(opts.Pool, func(b string) bool { return strings.EqualFold(b, login) })
@@ -414,9 +420,25 @@ func observeChildren(ctx context.Context, gh GitHub, opts Options, o *Observed) 
 					c.OpenPRs = append(c.OpenPRs, PRRef{Number: r.Number, Labels: r.Labels})
 				}
 			}
-			if o.Grouped && o.Spec != nil && o.Spec.GroupNext(m.Step) != "" && c.MergedBotPR == 0 {
+			// The PR of a step another continues; in a v1alpha2 graph, also
+			// that of a step made to be continued that the file may now end
+			// its PR at (Spec.withMarkerEnds), for the reconciler to hand
+			// over once its push is ready.
+			continued := o.Grouped && o.Spec != nil && o.Spec.GroupNext(m.Step) != ""
+			regrouped := o.Spec != nil && o.Spec.HasPRs() && m.Group != "" && !m.Last
+			if (continued || regrouped) && c.MergedBotPR == 0 {
 				if c.GroupPR, err = groupPR(ctx, gh, opts, n, refs); err != nil {
 					return err
+				}
+				// A child not made to be continued (ungrouped, or its PR's
+				// last) has handed its PR to people: the step after it goes
+				// on in it only if they have not moved it towards merging.
+				if continued && c.GroupPR != nil && (m.Group == "" || m.Last) {
+					h, err := gh.PullRequestHandover(ctx, c.GroupPR.Number)
+					if err != nil {
+						return err
+					}
+					c.GroupPR.ActedOn = h.ActedOn() || (!h.Draft && containsFold(c.GroupPR.Labels, opts.Trigger+"/auto-merge"))
 				}
 			}
 		case !c.NotPlanned && o.Spec != nil && o.Spec.RequiresLabelsAfter(m.Step):
@@ -688,6 +710,9 @@ func describe(a Action, dryRun bool) string {
 		as := ""
 		if a.As != "" {
 			as = ", as " + a.As
+		}
+		if a.Regrouped {
+			return fmt.Sprintf("%smark #%d ready for review (the graph now ends the PR at step %s, which has pushed%s)", would, a.Issue, a.Step, as)
 		}
 		return fmt.Sprintf("%smark #%d ready for review (its group's last step, %s, closed without a push of its own%s)", would, a.Issue, a.Step, as)
 	case ActRemoveChildLabels:
