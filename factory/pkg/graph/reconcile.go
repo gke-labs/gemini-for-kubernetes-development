@@ -769,7 +769,9 @@ func unmetAssessment(s *Spec, prev string, canonical map[string]Child, trigger s
 		return ""
 	}
 	st := s.Step(prev)
-	if st == nil || !st.Assess.Gates() || containsFold(canonical[prev].Labels, trigger+"/"+OverrideLabel) {
+	// No gate: no pass, a maintainer's override, or the step closed
+	// without a push of its own (nothing of its to grade).
+	if st == nil || !st.Assess.Gates() || !canonical[prev].Open || containsFold(canonical[prev].Labels, trigger+"/"+OverrideLabel) {
 		return ""
 	}
 	pr := canonical[prev].Assess
@@ -798,11 +800,59 @@ func assessments(s *Spec, ids []string, canonical map[string]Child, trigger stri
 	asking := trigger + "/graph-assess"
 	for _, id := range ids {
 		st, c := s.Step(id), canonical[id]
-		if st == nil || st.Assess == nil || !c.Open || c.Assess == nil {
+		if st == nil || st.Assess == nil {
 			continue
 		}
-		pr := c.Assess
 		next := s.GroupNext(id)
+		pr := c.Assess
+		if !c.Open {
+			// A PR's last step closed without a push of its own (it needed
+			// no change): the PR still merges, on its last step's grade -
+			// read from the PR the earlier step's work is in.
+			pr = nil
+			if next == "" && c.GroupPR == nil {
+				if carrier := groupCarrier(s, id, canonical); carrier != "" {
+					pr = canonical[carrier].Assess
+				}
+			}
+		}
+		if pr == nil || pr.Head == "" {
+			continue
+		}
+		if g, ok := pr.Comment.GradeAt(id, pr.Head); ok {
+			if c.Open {
+				out = append(out, onFail(st, id, next == "", g, c, trigger)...)
+			}
+			continue
+		}
+		req := pr.Comment.Request
+		asked := req != nil && req.Step == id && req.Head == pr.Head
+		grade := gradeLabel(pr.Labels, trigger)
+		// Asked at the head: the run is seen through - waited for,
+		// recorded, or asked again - even once the next step has started
+		// (a step without pass does not hold it).
+		switch {
+		case asked && containsFold(pr.Labels, asking):
+			// Queued or running.
+			continue
+		case asked && grade != "":
+			g := Grade{Step: id, Head: pr.Head, Grade: grade}
+			a := Action{Kind: ActRecordGrade, Step: id, Issue: pr.Number, CommentID: pr.CommentID, Body: pr.Comment.with(g).Body(1), Grade: grade}
+			if next != "" {
+				// A mid-PR grade is the comment's: the label only carried
+				// it back. Only the last step's stays, the merge grade.
+				a.Unlabel = gradeLabels(pr.Labels, trigger)
+			}
+			out = append(out, a)
+			continue
+		case asked:
+			// The run ended without a grade (it failed): ask again; the
+			// rule's cooldown and give-up pace it.
+			out = append(out, Action{Kind: ActAskAssessment, Step: id, Issue: pr.Number, Labels: []string{asking}})
+			continue
+		}
+		// Due: mid-PR, the step's push ready and the next step not
+		// started; on a PR's last step, the PR handed to people.
 		var due bool
 		if next == "" {
 			due = !pr.Draft && containsFold(pr.Labels, trigger+"/ready-for-human")
@@ -810,27 +860,7 @@ func assessments(s *Spec, ids []string, canonical map[string]Child, trigger stri
 			_, started := canonical[next]
 			due = c.GroupPR != nil && c.GroupPR.Ready && !started
 		}
-		if !due || pr.Head == "" {
-			continue
-		}
-		if g, ok := pr.Comment.GradeAt(id, pr.Head); ok {
-			out = append(out, onFail(st, id, next == "", g, c, trigger)...)
-			continue
-		}
-		req := pr.Comment.Request
-		asked := req != nil && req.Step == id && req.Head == pr.Head
-		grade := gradeLabel(pr.Labels, trigger)
-		switch {
-		case asked && containsFold(pr.Labels, asking):
-			// Asked: queued or running.
-		case asked && grade != "":
-			g := Grade{Step: id, Head: pr.Head, Grade: grade}
-			out = append(out, Action{Kind: ActRecordGrade, Step: id, Issue: pr.Number, CommentID: pr.CommentID, Body: pr.Comment.with(g).Body(1), Grade: grade})
-		case asked:
-			// The run ended without a grade (it failed): ask again; the
-			// rule's cooldown and give-up pace it.
-			out = append(out, Action{Kind: ActAskAssessment, Step: id, Issue: pr.Number, Labels: []string{asking}})
-		default:
+		if due {
 			cm := pr.Comment
 			cm.Request = &AssessRequest{Step: id, Recipe: st.Assess.Recipe, Head: pr.Head}
 			out = append(out, Action{Kind: ActAskAssessment, Step: id, Issue: pr.Number, CommentID: pr.CommentID, Body: cm.Body(1),
@@ -880,10 +910,7 @@ func ownGradeLabels(s *Spec, ids []string, canonical map[string]Child, trigger s
 			continue
 		}
 		seen[pr.Number] = true
-		last := id
-		for n := s.GroupNext(last); n != ""; n = s.GroupNext(last) {
-			last = n
-		}
+		last := s.PRLast(id)
 		if st := s.Step(last); st == nil || st.Assess == nil {
 			continue
 		}

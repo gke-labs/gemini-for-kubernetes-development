@@ -367,6 +367,16 @@ func (s Spec) GroupNext(id string) string {
 	return ""
 }
 
+// PRLast is the last step of the PR the step of id pushes to, following
+// GroupNext (so as the PR runs, with handed-over ends): id itself when its
+// PR ends with it.
+func (s Spec) PRLast(id string) string {
+	for n := s.GroupNext(id); n != ""; n = s.GroupNext(id) {
+		id = n
+	}
+	return id
+}
+
 // HasPRs is whether the graph gives its pull requests (v1alpha2's prs).
 func (s Spec) HasPRs() bool { return len(s.PRs) > 0 }
 

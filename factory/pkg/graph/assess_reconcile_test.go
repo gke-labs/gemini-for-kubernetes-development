@@ -2,6 +2,7 @@ package graph
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -300,5 +301,85 @@ func TestAssessLabelsAndOnFail(t *testing.T) {
 	// Override: the next step starts despite poor, and nothing is flagged.
 	if got := acts(run(map[string][]Child{"mockgcp": {mid(bad, "overseer/assessment-override")}})); got != "create-child:controller#0[overseer]" {
 		t.Errorf("override: %s", got)
+	}
+}
+
+// A mid-PR grade's label comes off as it is recorded (only the merge grade
+// stays); a step without pass is recorded after the next step started; a
+// gating step closed with no push of its own holds nothing; and a PR's
+// last step closed with no push is graded at handover on the PR.
+func TestAssessRecordAndNoChange(t *testing.T) {
+	run := func(s *Spec, children map[string][]Child) Result {
+		o := groupedObserved(s, withFirst(children))
+		o.Grouped = true
+		return Reconcile(o)
+	}
+	s := parseValid(t, assessGraph)
+	ended := AssessPR{Number: 500, Head: h1, Draft: true, CommentID: 9, Labels: []string{"overseer/assessment/good"}, Comment: asked("mockgcp", "assess-mockgcp", h1)}
+	r := run(s, map[string][]Child{"mockgcp": {assessed(ended)(inPR(open(101), 500, true))}})
+	if len(r.Actions) != 1 || r.Actions[0].Kind != ActRecordGrade || strings.Join(r.Actions[0].Unlabel, ",") != "overseer/assessment/good" {
+		t.Errorf("mid-PR record: %+v", r.Actions)
+	}
+	lastEnded := AssessPR{Number: 500, Head: h1, CommentID: 9, Labels: []string{"overseer/ready-for-human", "overseer/assessment/good"}, Comment: asked("vp", "assess-vp", h1)}
+	r = run(s, map[string][]Child{
+		"mockgcp":    {inPR(open(101), 500, true)},
+		"controller": {inPR(open(102), 500, true)},
+		"vp":         {assessed(lastEnded)(inPR(open(103), 500, true))},
+	})
+	if len(r.Actions) != 1 || r.Actions[0].Kind != ActRecordGrade || len(r.Actions[0].Unlabel) != 0 {
+		t.Errorf("last step record: %+v", r.Actions)
+	}
+
+	// No pass: the ask and the next step go together, and the grade is
+	// still recorded once the next step has started.
+	noPass := parseValid(t, strings.Replace(assessGraph, ", pass: [good, fair]", "", 1))
+	ready := AssessPR{Number: 500, Head: h1, Draft: true}
+	if got := strings.Join(kinds(run(noPass, map[string][]Child{"mockgcp": {assessed(ready)(inPR(open(101), 500, true))}})), ","); got != "ask-assessment:mockgcp,create-child:controller" {
+		t.Errorf("no pass, ready: %s", got)
+	}
+	if got := strings.Join(kinds(run(noPass, map[string][]Child{"mockgcp": {assessed(ended)(inPR(open(101), 500, true))}, "controller": {open(102)}})), ","); got != "record-grade:mockgcp" {
+		t.Errorf("no pass, controller started: %s", got)
+	}
+
+	// mockgcp (pass) closed with no change: controller starts.
+	if got := strings.Join(kinds(run(s, map[string][]Child{"mockgcp": {closed(101)}})), ","); got != "create-child:controller" {
+		t.Errorf("gate closed with no change: %s", got)
+	}
+
+	// vp closed with no change, the PR (controller's work) handed over:
+	// vp's assessment is asked for on it.
+	handed := AssessPR{Number: 500, Head: h2, Labels: []string{"overseer/ready-for-human"}}
+	r = run(s, map[string][]Child{
+		"mockgcp":    {inPR(open(101), 500, true)},
+		"controller": {assessed(handed)(inPR(open(102), 500, true))},
+		"vp":         {closed(103)},
+	})
+	var ask *Action
+	for i, a := range r.Actions {
+		if a.Kind == ActAskAssessment {
+			ask = &r.Actions[i]
+		}
+	}
+	if ask == nil || ask.Step != "vp" || ask.Issue != 500 {
+		t.Fatalf("last step closed with no change: %v", kinds(r))
+	}
+	if req, _ := ParseAssessRequest(ask.Body); req.Recipe != "assess-vp" || req.Head != h2 {
+		t.Errorf("last step closed with no change asks %+v", req)
+	}
+	// ... and records its grade there, keeping the label (the merge grade).
+	handed.Comment, handed.CommentID = asked("vp", "assess-vp", h2), 9
+	handed.Labels = append(handed.Labels, "overseer/assessment/fair")
+	r = run(s, map[string][]Child{
+		"mockgcp":    {inPR(open(101), 500, true)},
+		"controller": {assessed(handed)(inPR(open(102), 500, true))},
+		"vp":         {closed(103)},
+	})
+	for _, a := range r.Actions {
+		if a.Kind == ActRecordGrade && (a.Step != "vp" || a.Grade != GradeFair || len(a.Unlabel) != 0) {
+			t.Errorf("last step closed, record: %+v", a)
+		}
+	}
+	if !slices.Contains(kinds(r), "record-grade:vp") {
+		t.Errorf("last step closed, record: %v", kinds(r))
 	}
 }

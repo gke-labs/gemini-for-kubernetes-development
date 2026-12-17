@@ -441,8 +441,10 @@ func observeChildren(ctx context.Context, gh GitHub, opts Options, o *Observed) 
 					c.GroupPR.ActedOn = h.ActedOn() || (!h.Draft && containsFold(c.GroupPR.Labels, opts.Trigger+"/auto-merge"))
 				}
 			}
-			// A v1alpha2 step with assess: its PR as its assessment reads it.
-			if st := stepOf(o.Spec, m.Step); st != nil && o.Spec.HasPRs() && st.Assess != nil && c.MergedBotPR == 0 {
+			// A v1alpha2 step with assess, or in a PR whose last step has
+			// it (that step may close with no push of its own, and be
+			// graded on this one's PR): its PR as an assessment reads it.
+			if o.Spec != nil && o.Spec.HasPRs() && c.MergedBotPR == 0 && (assesses(o.Spec, m.Step) || assesses(o.Spec, o.Spec.PRLast(m.Step))) {
 				if c.Assess, err = assessPR(ctx, gh, opts, n, refs); err != nil {
 					return err
 				}
@@ -532,6 +534,12 @@ func groupPR(ctx context.Context, gh GitHub, opts Options, n int, refs []github.
 		return nil, err
 	}
 	return &GroupPR{Number: found.Number, Author: found.Author, Labels: found.Labels, Ready: green}, nil
+}
+
+// assesses is whether step id of s has assess.
+func assesses(s *Spec, id string) bool {
+	st := stepOf(s, id)
+	return st != nil && st.Assess != nil
 }
 
 func stepOf(s *Spec, id string) *Step {
