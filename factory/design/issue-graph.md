@@ -7,7 +7,7 @@
 | **Created** | 2026-09-29 |
 | **Last Updated** | 2026-10-25 |
 | **Replaces** | [`.agents/workflows/kcc-greenfield.txt`](../../.agents/workflows/kcc-greenfield.txt) (LLM-driven `mode: workflow`) |
-| **Related** | [issue-graph-plans.md](issue-graph-plans.md) (companion: plans as graphs, replanning), [workflow-orchestration-and-session-reconciliation.md](workflow-orchestration-and-session-reconciliation.md), [watch-subcontrollers-architecture.md](watch-subcontrollers-architecture.md), [task-recipes-and-outputs.md](task-recipes-and-outputs.md), [fanout.md](fanout.md), [watch-rules.md](watch-rules.md) |
+| **Related** | [issue-graph-v1alpha2.md](issue-graph-v1alpha2.md) (next version: PRs and assessment in the graph), [issue-graph-plans.md](issue-graph-plans.md) (companion: plans as graphs, replanning), [workflow-orchestration-and-session-reconciliation.md](workflow-orchestration-and-session-reconciliation.md), [watch-subcontrollers-architecture.md](watch-subcontrollers-architecture.md), [task-recipes-and-outputs.md](task-recipes-and-outputs.md), [fanout.md](fanout.md), [watch-rules.md](watch-rules.md) |
 | **Scope** | `factory watch`, `factory` CLI, `.agents/` rules and recipes |
 
 ---
