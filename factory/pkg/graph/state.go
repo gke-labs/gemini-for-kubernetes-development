@@ -41,6 +41,12 @@ type State struct {
 	// block stops naming them. A label a person put on first is not the
 	// graph's, and stays.
 	PRLabels map[int][]string `json:"prLabels,omitempty"`
+	// ReviewOff are the steps whose child's review label the graph took
+	// off, its work being in its group's PR (a later step's review
+	// request to make): it is not put back. Whether the PR is ready for
+	// the next step can come and go between passes, and the label went off
+	// and on with it, every pass.
+	ReviewOff []string `json:"reviewOff,omitempty"`
 	// Assessed is that the graph has run its v1alpha2 assessments over
 	// this parent once. That first pass - a file migrated to v1alpha2 under
 	// a running parent - adopts a handed-over PR's grade label as its last
@@ -87,6 +93,7 @@ func (st State) clone() State {
 	c.Checkpoints = slices.Clone(st.Checkpoints)
 	c.Children = maps.Clone(st.Children)
 	c.Inherited = slices.Clone(st.Inherited)
+	c.ReviewOff = slices.Clone(st.ReviewOff)
 	if st.PRLabels != nil {
 		c.PRLabels = make(map[int][]string, len(st.PRLabels))
 		for n, labels := range st.PRLabels {

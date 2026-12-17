@@ -455,10 +455,19 @@ func Reconcile(o Observed) Result {
 			if review := o.Trigger + "/review"; containsFold(c.Labels, review) {
 				r.Actions = append(r.Actions, Action{Kind: ActRemoveChildLabels, Step: id, Issue: c.Number, Labels: []string{review}})
 			}
+			if !slices.Contains(r.State.ReviewOff, id) {
+				r.State.ReviewOff = append(r.State.ReviewOff, id)
+			}
 		case st.ThenOrDefault() == ThenFix:
 			// A plan or needs-human label is taken off when it is acted on: only a
 			// child to be fixed keeps its labels.
-			if missing := missingLabels(c.Labels, childLabels(s, *st, o.Trigger)); len(missing) > 0 {
+			missing := missingLabels(c.Labels, childLabels(s, *st, o.Trigger))
+			if slices.Contains(o.State.ReviewOff, id) {
+				// Taken off once its work was in its group's PR: not put
+				// back when the PR stops looking ready (State.ReviewOff).
+				missing = slices.DeleteFunc(missing, func(l string) bool { return strings.EqualFold(l, o.Trigger+"/review") })
+			}
+			if len(missing) > 0 {
 				r.Actions = append(r.Actions, Action{Kind: ActAddChildLabels, Step: id, Issue: c.Number, Labels: missing})
 			}
 		}
