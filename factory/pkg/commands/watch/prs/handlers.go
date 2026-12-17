@@ -93,7 +93,7 @@ func (s *Scanner) queueRuleTask(ctx context.Context, pc *prContext, rule string)
 		return true
 	}
 
-	sandboxName := s.sandboxes.ResolveName(ctx, api.TypePRRule, s.rules.Set().Named(rule).Run.Recipe, num)
+	sandboxName := s.sandboxes.ResolveName(ctx, api.TypePRRule, s.decidedRecipe(rule), num)
 	running, err := s.sandboxes.IsTaskRunning(ctx, sandboxName)
 	if err != nil {
 		klog.Errorf("Failed to check if sandbox %s is running: %v", sandboxName, err)
