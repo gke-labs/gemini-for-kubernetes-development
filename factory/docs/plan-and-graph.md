@@ -211,6 +211,47 @@ step may have a `checkpoint`. The parent's start block gives no
 graph with `steps` keeps working, grouped per parent as before.) See
 [design/issue-graph-v1alpha2.md](../design/issue-graph-v1alpha2.md).
 
+### Assessing steps: `assess` (v1alpha2)
+
+A step in `prs` may name a recipe that grades its work:
+
+```yaml
+prs:
+  - id: direct
+    steps:
+      - id: mockgcp
+        title: Mock the API
+        body: ...
+        assess: {recipe: assess-mockgcp, pass: [good, fair]}   # gates the next step
+      - {id: controller, title: The controller, body: ...}
+      - id: validate-promotion
+        title: Validate and promote
+        body: ...
+        assess: {recipe: assess-validate-promotion}             # the PR's merge grade
+```
+
+The graph asks for an assessment on the step's PR: a mid-PR step once
+it has pushed and the PR is green, before the next step starts; a PR's
+last step once the PR is ready for people (not a draft, labelled
+`<t>/ready-for-human`). Asking writes the watcher's keyed comment on the
+PR (`<!-- factory:graph-assess step= recipe= head= -->`) and labels the
+PR `<t>/graph-assess`; the built-in `graph-assess` watch rule runs that
+recipe at that head, and the recipe leaves one of
+`<t>/assessment/good|fair|poor`. The graph then records the grade in the
+same comment (`<!-- factory:graph-grade step= head= grade= -->`). A
+grade counts only at the head it was given for: a later push is
+assessed again, until the next step has started.
+
+`pass` lists the grades that let the PR continue; a step with `pass`
+holds the next step until its grade at the PR's head is one of them (the
+status comment says which grade it got). Without `pass` the grade is
+recorded and nothing waits on it. Grades are the PR's, not the step's
+issue's, so regrouping steps into fewer or more PRs keeps them working.
+`factory graph validate` warns about a PR whose last step has no
+`assess` (it has no merge grade). `assess` is not allowed in v1alpha1
+graphs, in plans, or on `finally`; `on-fail` accepts only `needs-human`
+for now and is not acted on yet.
+
 ### Validating a graph: `factory graph validate`
 
 Use `factory graph validate` to check a graph before the controller creates

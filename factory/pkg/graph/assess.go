@@ -3,6 +3,7 @@ package graph
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	githubv39 "github.com/google/go-github/v39/github"
@@ -80,4 +81,119 @@ func AssessRecipe(comments []*githubv39.IssueComment, watcher, head string) stri
 		return a.Recipe
 	}
 	return ""
+}
+
+// Grade is a step's assessment at a head, as the keyed comment records it.
+type Grade struct {
+	Step  string
+	Head  string
+	Grade string
+}
+
+var gradeRE = regexp.MustCompile(`<!--\s*factory:graph-grade\s+([^>]*?)\s*-->`)
+
+// Marker is the grade as the keyed comment carries it.
+func (g Grade) Marker() string {
+	return fmt.Sprintf("<!-- factory:graph-grade step=%s head=%s grade=%s -->", g.Step, g.Head, g.Grade)
+}
+
+// AssessComment is the graph-assess keyed comment on a PR: the open
+// request, if any, and the grades given its steps, one per step.
+type AssessComment struct {
+	Request *AssessRequest
+	Grades  []Grade
+}
+
+// ParseAssessComment reads a graph-assess keyed comment's body.
+func ParseAssessComment(body string) AssessComment {
+	var c AssessComment
+	if a, ok := ParseAssessRequest(body); ok {
+		c.Request = &a
+	}
+	for _, m := range gradeRE.FindAllStringSubmatch(body, -1) {
+		var g Grade
+		for _, f := range strings.Fields(m[1]) {
+			k, v, _ := strings.Cut(f, "=")
+			switch k {
+			case "step":
+				g.Step = v
+			case "head":
+				g.Head = v
+			case "grade":
+				g.Grade = v
+			}
+		}
+		if stepIDRE.MatchString(g.Step) && shaRE.MatchString(g.Head) && slices.Contains(Grades, g.Grade) {
+			c.Grades = append(c.Grades, g)
+		}
+	}
+	return c
+}
+
+// GradeAt is the step's grade at head; false when it has none there (none
+// recorded, or one of an earlier head).
+func (c AssessComment) GradeAt(step, head string) (string, bool) {
+	for _, g := range c.Grades {
+		if g.Step == step && head != "" && g.Head == head {
+			return g.Grade, true
+		}
+	}
+	return "", false
+}
+
+// with is the comment with g recorded (the step's earlier grade replaced)
+// and no open request.
+func (c AssessComment) with(g Grade) AssessComment {
+	out := AssessComment{}
+	for _, old := range c.Grades {
+		if old.Step != g.Step {
+			out.Grades = append(out.Grades, old)
+		}
+	}
+	out.Grades = append(out.Grades, g)
+	return out
+}
+
+// Body renders the keyed comment: what is asked and what was graded, for
+// people, then the markers.
+func (c AssessComment) Body(v int) string {
+	var b strings.Builder
+	b.WriteString("**Issue graph assessments**\n\n")
+	if a := c.Request; a != nil {
+		fmt.Fprintf(&b, "Assessing step `%s` at %s with `%s`.\n\n", a.Step, short(a.Head), a.Recipe)
+	}
+	for _, g := range c.Grades {
+		fmt.Fprintf(&b, "- step `%s`: **%s** at %s\n", g.Step, g.Grade, short(g.Head))
+	}
+	if len(c.Grades) > 0 {
+		b.WriteString("\n")
+	}
+	if c.Request != nil {
+		b.WriteString(c.Request.Marker() + "\n")
+	}
+	for _, g := range c.Grades {
+		b.WriteString(g.Marker() + "\n")
+	}
+	fmt.Fprintf(&b, "<!-- factory:comment key=%s v=%d -->", AssessKey, v)
+	return b.String()
+}
+
+func short(sha string) string {
+	if len(sha) > 8 {
+		return sha[:8]
+	}
+	return sha
+}
+
+// AssessPR is the PR a step with assess pushed to, as observed for its
+// assessment: its head, whether it is a draft, its labels, and its
+// graph-assess keyed comment (the watcher's; CommentID 0 for none yet).
+type AssessPR struct {
+	Number    int
+	Author    string
+	Head      string
+	Draft     bool
+	Labels    []string
+	CommentID int64
+	Comment   AssessComment
 }

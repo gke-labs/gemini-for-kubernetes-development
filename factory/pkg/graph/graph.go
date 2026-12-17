@@ -162,7 +162,47 @@ type Step struct {
 	// Requires are conditions beyond After for the step to start: labels
 	// the PR carrying each After step's work must have (Requires).
 	Requires Requires `yaml:"requires,omitempty"`
+	// Assess is how the step's push is graded (v1alpha2 only;
+	// design/issue-graph-v1alpha2.md §5): mid-PR, its grade gates the next
+	// step in the PR (Pass); on a PR's last step it is the PR's merge
+	// grade.
+	Assess *Assess `yaml:"assess,omitempty"`
 }
+
+// Assess is a step's assessment: the recipe that grades its push (good,
+// fair or poor, as an <trigger>/assessment/<grade> label), the grades
+// that let the next step in its PR start, and what a failing grade does.
+type Assess struct {
+	Recipe string   `yaml:"recipe"`
+	Pass   []string `yaml:"pass,omitempty"`
+	OnFail string   `yaml:"on-fail,omitempty"`
+}
+
+// The grades an assessment gives (Assess), and what a failing one does
+// (Assess.OnFail).
+const (
+	GradeGood        = "good"
+	GradeFair        = "fair"
+	GradePoor        = "poor"
+	OnFailNeedsHuman = "needs-human"
+)
+
+// Grades are every grade, best first.
+var Grades = []string{GradeGood, GradeFair, GradePoor}
+
+// Passes is whether grade passes: in Pass when it is given; else, on its
+// PR's last step (last), anything but poor, and mid-PR anything (nothing
+// waits on a grade without Pass).
+func (a *Assess) Passes(grade string, last bool) bool {
+	if len(a.Pass) > 0 {
+		return containsFold(a.Pass, grade)
+	}
+	return !last || grade != GradePoor
+}
+
+// Gates is whether the step's grade holds the next step in its PR: it
+// has Pass.
+func (a *Assess) Gates() bool { return a != nil && len(a.Pass) > 0 }
 
 // Requires is what a step needs, beyond its After steps being done (or in
 // its group's PR), to start.
