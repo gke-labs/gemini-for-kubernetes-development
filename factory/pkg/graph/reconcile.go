@@ -219,6 +219,24 @@ type StepStatus struct {
 	Waiting string
 	// Before is a step done outside the graph's receipt (Child.Before).
 	Before string
+	// Assess is, for a v1alpha2 step with assess whose PR is known, its
+	// assessment there (the status comment's Assessments section).
+	Assess *AssessStatus
+}
+
+// AssessStatus is a step's assessment on its PR, as the status shows it.
+type AssessStatus struct {
+	PR int
+	// Grade is the step's latest grade on the PR, given at Head; AtHead is
+	// whether that is still the PR's head (a push since makes it stale).
+	Grade, Head string
+	AtHead      bool
+	// Asked is whether an assessment is asked for at the PR's head, and
+	// Running whether its run is queued or running (the trigger label).
+	Asked, Running bool
+	// Passes is whether Grade is in the step's pass; Overridden whether a
+	// maintainer let the PR go on regardless.
+	Passes, Overridden bool
 }
 
 // Kinds of action (Action.Kind).
@@ -241,6 +259,15 @@ const (
 	// off, <trigger>/graph-assess on), and record the grade it gave.
 	ActAskAssessment = "ask-assessment"
 	ActRecordGrade   = "record-grade"
+	// ActDropGradeLabels takes grade labels off a PR whose merge grade is
+	// the graph's: the label is the grade recorded at the PR's head, or
+	// none (a push made it stale; a person or another rule put it on).
+	ActDropGradeLabels = "drop-grade-labels"
+	// ActFlagAssessment labels the child of a step whose grade at its PR's
+	// head fails (on-fail: needs-human); ActClearAssessment takes the label
+	// off once the step's grade at the head passes again.
+	ActFlagAssessment  = "flag-assessment"
+	ActClearAssessment = "clear-assessment"
 	// ActAddPRLabels and ActRemovePRLabels keep the parent's labels the
 	// template names (Spec.PRLabelsFromParent) on the open PRs carrying the
 	// children's work.
@@ -374,7 +401,10 @@ func Reconcile(o Observed) Result {
 		canonical[id] = Child{Linked: true, MergedPR: rc.PR, MergedPRLabels: rc.Labels, Before: rc.Text}
 	}
 
-	r.Steps = statuses(s, ids, canonical, o.Grouped)
+	r.Steps = statuses(s, ids, canonical, o.Grouped, o.Trigger)
+	if s.HasPRs() {
+		withAssessStatus(s, r.Steps, canonical, o.Trigger)
+	}
 
 	// 2. The stop label: only the status - and the PR labels the parent no
 	// longer has taken off, so stopping a graph and taking its
@@ -484,7 +514,10 @@ func Reconcile(o Observed) Result {
 	// Who is handed down from now on: the parent's humans as they are, so
 	// one taken off the parent and put back is handed down again.
 	r.State.Inherited = slices.Clone(o.Parent.Humans)
-	r.Steps = statuses(s, ids, canonical, o.Grouped)
+	r.Steps = statuses(s, ids, canonical, o.Grouped, o.Trigger)
+	if s.HasPRs() {
+		withAssessStatus(s, r.Steps, canonical, o.Trigger)
+	}
 	// A step whose open child waits for a person - a fix that was blocked,
 	// or a then: ask step - says so in the status.
 	for i, ss := range r.Steps {
@@ -672,7 +705,7 @@ func groupCarrier(s *Spec, id string, canonical map[string]Child) string {
 // dependencies. In a grouped graph a step whose work is in its group's PR
 // - pushed and ready (GroupPR.Ready), or the step after it already started
 // on it - is StepInGroup, and the step after it may start.
-func statuses(s *Spec, ids []string, canonical map[string]Child, grouped bool) []StepStatus {
+func statuses(s *Spec, ids []string, canonical map[string]Child, grouped bool, trigger string) []StepStatus {
 	out := make([]StepStatus, 0, len(ids))
 	state := map[string]string{}
 	stateOf := func(id string) string {
@@ -716,7 +749,7 @@ func statuses(s *Spec, ids []string, canonical map[string]Child, grouped bool) [
 			}
 		}
 		if v == StepReady {
-			if waiting = unmetAssessment(s, s.GroupPrev(id), canonical); waiting != "" {
+			if waiting = unmetAssessment(s, s.GroupPrev(id), canonical, trigger); waiting != "" {
 				v = StepPending
 			}
 		}
@@ -755,12 +788,14 @@ func unmetRequires(st *Step, canonical map[string]Child) string {
 // prev's assess gates it (Assess.Gates): a grade of prev at the PR's head,
 // in prev's pass. "" when nothing holds it (no prev, prev's assess has no
 // pass, or its grade passes).
-func unmetAssessment(s *Spec, prev string, canonical map[string]Child) string {
+func unmetAssessment(s *Spec, prev string, canonical map[string]Child, trigger string) string {
 	if prev == "" {
 		return ""
 	}
 	st := s.Step(prev)
-	if st == nil || !st.Assess.Gates() {
+	// No gate: no assess, a maintainer's override, or the step closed
+	// without a push of its own (nothing of its to grade).
+	if st == nil || st.Assess == nil || !canonical[prev].Open || containsFold(canonical[prev].Labels, trigger+"/"+OverrideLabel) {
 		return ""
 	}
 	pr := canonical[prev].Assess
@@ -771,8 +806,8 @@ func unmetAssessment(s *Spec, prev string, canonical map[string]Child) string {
 	switch {
 	case !ok:
 		return fmt.Sprintf("the assessment of step %s on #%d", prev, pr.Number)
-	case !st.Assess.Passes(grade, false):
-		return fmt.Sprintf("step %s graded %s on #%d, not one of %s", prev, grade, pr.Number, strings.Join(st.Assess.Pass, ", "))
+	case !st.Assess.Passes(grade):
+		return fmt.Sprintf("step %s graded %s on #%d, not one of %s", prev, grade, pr.Number, strings.Join(st.Assess.PassGrades(), ", "))
 	}
 	return ""
 }
@@ -784,16 +819,95 @@ func unmetAssessment(s *Spec, prev string, canonical map[string]Child) string {
 // after a run that gave none. Due is, mid-PR, the step's push ready and
 // the next step not started; on a PR's last step, the PR handed to people
 // (ready-for-human, not a draft).
+// assessPROf is the PR a step's assessment reads: its open child's, or,
+// for a PR's last step closed without a push of its own (it needed no
+// change), the PR the earlier step's work is in - the PR still merges, on
+// its last step's grade. nil when there is none.
+func assessPROf(s *Spec, id string, canonical map[string]Child) *AssessPR {
+	c, ok := canonical[id]
+	if c.Open {
+		return c.Assess
+	}
+	if ok && s.GroupNext(id) == "" && c.GroupPR == nil {
+		if carrier := groupCarrier(s, id, canonical); carrier != "" {
+			return canonical[carrier].Assess
+		}
+	}
+	return nil
+}
+
+// withAssessStatus fills each step's AssessStatus, for the status.
+func withAssessStatus(s *Spec, steps []StepStatus, canonical map[string]Child, trigger string) {
+	for i, ss := range steps {
+		st := s.Step(ss.ID)
+		if st == nil || st.Assess == nil {
+			continue
+		}
+		pr := assessPROf(s, ss.ID, canonical)
+		if pr == nil {
+			continue
+		}
+		a := &AssessStatus{PR: pr.Number, Overridden: containsFold(canonical[ss.ID].Labels, trigger+"/"+OverrideLabel)}
+		for _, g := range pr.Comment.Grades {
+			if g.Step == ss.ID {
+				a.Grade, a.Head, a.AtHead = g.Grade, g.Head, g.Head == pr.Head
+				a.Passes = st.Assess.Passes(g.Grade)
+			}
+		}
+		if req := pr.Comment.Request; req != nil && req.Step == ss.ID && req.Head == pr.Head {
+			a.Asked, a.Running = true, containsFold(pr.Labels, trigger+"/graph-assess")
+		}
+		steps[i].Assess = a
+	}
+}
+
 func assessments(s *Spec, ids []string, canonical map[string]Child, trigger string) []Action {
 	var out []Action
 	asking := trigger + "/graph-assess"
 	for _, id := range ids {
 		st, c := s.Step(id), canonical[id]
-		if st == nil || st.Assess == nil || !c.Open || c.Assess == nil {
+		if st == nil || st.Assess == nil {
 			continue
 		}
-		pr := c.Assess
 		next := s.GroupNext(id)
+		pr := assessPROf(s, id, canonical)
+		if pr == nil || pr.Head == "" {
+			continue
+		}
+		if g, ok := pr.Comment.GradeAt(id, pr.Head); ok {
+			if c.Open {
+				out = append(out, onFail(st, id, g, c, trigger)...)
+			}
+			continue
+		}
+		req := pr.Comment.Request
+		asked := req != nil && req.Step == id && req.Head == pr.Head
+		grade := gradeLabel(pr.Labels, trigger)
+		// Asked at the head: the run is seen through - waited for,
+		// recorded, or asked again - even once the next step has started
+		// (a maintainer's override let it).
+		switch {
+		case asked && containsFold(pr.Labels, asking):
+			// Queued or running.
+			continue
+		case asked && grade != "":
+			g := Grade{Step: id, Head: pr.Head, Grade: grade}
+			a := Action{Kind: ActRecordGrade, Step: id, Issue: pr.Number, CommentID: pr.CommentID, Body: pr.Comment.with(g).Body(1), Grade: grade}
+			if next != "" {
+				// A mid-PR grade is the comment's: the label only carried
+				// it back. Only the last step's stays, the merge grade.
+				a.Unlabel = gradeLabels(pr.Labels, trigger)
+			}
+			out = append(out, a)
+			continue
+		case asked:
+			// The run ended without a grade (it failed): ask again; the
+			// rule's cooldown and give-up pace it.
+			out = append(out, Action{Kind: ActAskAssessment, Step: id, Issue: pr.Number, Labels: []string{asking}})
+			continue
+		}
+		// Due: mid-PR, the step's push ready and the next step not
+		// started; on a PR's last step, the PR handed to people.
 		var due bool
 		if next == "" {
 			due = !pr.Draft && containsFold(pr.Labels, trigger+"/ready-for-human")
@@ -801,30 +915,71 @@ func assessments(s *Spec, ids []string, canonical map[string]Child, trigger stri
 			_, started := canonical[next]
 			due = c.GroupPR != nil && c.GroupPR.Ready && !started
 		}
-		if !due || pr.Head == "" {
-			continue
-		}
-		if _, ok := pr.Comment.GradeAt(id, pr.Head); ok {
-			continue
-		}
-		req := pr.Comment.Request
-		asked := req != nil && req.Step == id && req.Head == pr.Head
-		grade := gradeLabel(pr.Labels, trigger)
-		switch {
-		case asked && containsFold(pr.Labels, asking):
-			// Asked: queued or running.
-		case asked && grade != "":
-			g := Grade{Step: id, Head: pr.Head, Grade: grade}
-			out = append(out, Action{Kind: ActRecordGrade, Step: id, Issue: pr.Number, CommentID: pr.CommentID, Body: pr.Comment.with(g).Body(1), Grade: grade})
-		case asked:
-			// The run ended without a grade (it failed): ask again; the
-			// rule's cooldown and give-up pace it.
-			out = append(out, Action{Kind: ActAskAssessment, Step: id, Issue: pr.Number, Labels: []string{asking}})
-		default:
+		if due {
 			cm := pr.Comment
 			cm.Request = &AssessRequest{Step: id, Recipe: st.Assess.Recipe, Head: pr.Head}
 			out = append(out, Action{Kind: ActAskAssessment, Step: id, Issue: pr.Number, CommentID: pr.CommentID, Body: cm.Body(1),
 				Unlabel: gradeLabels(pr.Labels, trigger), Labels: []string{asking}})
+		}
+	}
+	return append(out, ownGradeLabels(s, ids, canonical, trigger, out)...)
+}
+
+// onFail is what a step's grade at its PR's head does to the step's child
+// (Assess.OnFail, needs-human the only one so far): a failing grade - not
+// in pass, good when pass is not given - labels it <trigger>/needs-human, unless a maintainer overrode it
+// (<trigger>/assessment-override); a passing one takes that label off.
+func onFail(st *Step, id string, grade string, c Child, trigger string) []Action {
+	label := trigger + "/" + NeedsHumanLabel
+	has := containsFold(c.Labels, label)
+	fails := !st.Assess.Passes(grade) && !containsFold(c.Labels, trigger+"/"+OverrideLabel)
+	switch {
+	case fails && !has:
+		return []Action{{Kind: ActFlagAssessment, Step: id, Issue: c.Number, Of: c.Assess.Number, Grade: grade, Labels: []string{label}}}
+	case !fails && has && st.Assess.Passes(grade):
+		return []Action{{Kind: ActClearAssessment, Step: id, Issue: c.Number, Of: c.Assess.Number, Grade: grade, Labels: []string{label}}}
+	}
+	return nil
+}
+
+// ownGradeLabels keeps the grade labels of each PR whose last step has
+// assess (its merge grade is the graph's, §5.3): only the grade recorded
+// for that step at the PR's head may be on it. A push makes the label
+// stale, a mid-PR step's run leaves one that is not the merge grade, and
+// one a person or another rule put on does not count. A PR with an
+// assessment asked for at its head is left alone (the run and its record
+// own the label), as is one this pass asks on (asking takes them off).
+func ownGradeLabels(s *Spec, ids []string, canonical map[string]Child, trigger string, asks []Action) []Action {
+	var out []Action
+	seen := map[int]bool{}
+	for _, a := range asks {
+		if a.Kind == ActAskAssessment && a.Body != "" {
+			seen[a.Issue] = true
+		}
+	}
+	for _, id := range ids {
+		c := canonical[id]
+		pr := c.Assess
+		if !c.Open || pr == nil || pr.Head == "" || seen[pr.Number] {
+			continue
+		}
+		seen[pr.Number] = true
+		last := s.PRLast(id)
+		if st := s.Step(last); st == nil || st.Assess == nil {
+			continue
+		}
+		if req := pr.Comment.Request; req != nil && req.Head == pr.Head {
+			continue
+		}
+		keep, _ := pr.Comment.GradeAt(last, pr.Head)
+		var drop []string
+		for _, l := range gradeLabels(pr.Labels, trigger) {
+			if keep == "" || !strings.EqualFold(l, trigger+"/assessment/"+keep) {
+				drop = append(drop, l)
+			}
+		}
+		if len(drop) > 0 {
+			out = append(out, Action{Kind: ActDropGradeLabels, Step: last, Issue: pr.Number, Labels: drop})
 		}
 	}
 	return out
@@ -884,6 +1039,11 @@ func inGroup(s *Spec, id string, c Child, canonical map[string]Child) bool {
 // watcher's own issues respect (the graph files its children as the
 // watcher).
 const NeedsHumanLabel = "needs-human"
+
+// OverrideLabel, under the trigger, on a step's child lets the steps after
+// it go on despite its failing grade (design/issue-graph-v1alpha2.md
+// §5.3), and keeps on-fail from flagging it.
+const OverrideLabel = "assessment-override"
 
 // needsHumanSection is what a then: ask step's child says under the step's
 // own text: that it waits for a person, and what that person can do.

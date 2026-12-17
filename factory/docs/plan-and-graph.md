@@ -222,12 +222,12 @@ prs:
       - id: mockgcp
         title: Mock the API
         body: ...
-        assess: {recipe: assess-mockgcp, pass: [good, fair]}   # gates the next step
+        assess: {recipe: assess-mockgcp, pass: [good, fair]}   # gates the next step; fair passes too
       - {id: controller, title: The controller, body: ...}
       - id: validate-promotion
         title: Validate and promote
         body: ...
-        assess: {recipe: assess-validate-promotion}             # the PR's merge grade
+        assess: {recipe: assess-validate-promotion}             # the PR's merge grade; only good passes
 ```
 
 The graph asks for an assessment on the step's PR: a mid-PR step once
@@ -242,15 +242,43 @@ same comment (`<!-- factory:graph-grade step= head= grade= -->`). A
 grade counts only at the head it was given for: a later push is
 assessed again, until the next step has started.
 
-`pass` lists the grades that let the PR continue; a step with `pass`
-holds the next step until its grade at the PR's head is one of them (the
-status comment says which grade it got). Without `pass` the grade is
-recorded and nothing waits on it. Grades are the PR's, not the step's
+An assessment is always a gate: a grade passes when it is in `pass`,
+which defaults to `[good]` - `pass` only relaxes it (`[good, fair]`).
+Mid-PR, the next step waits until the step's grade at the PR's head
+passes (the status comment says which grade it got). On a PR's last
+step, the grade is the merge grade; a failing one flags the step (below).
+Auto-merge still reads the PR's grade label as its rule says (KCC's
+merges on `good`), so `fair` in a last step's `pass` only keeps the step
+from being flagged. A step that closes without a push of its own
+(it needed no change) has nothing to grade and holds nothing; a PR's
+last step that does is still graded at handover, on the PR - the merge
+grade grades the whole PR. Grades are the PR's, not the step's
 issue's, so regrouping steps into fewer or more PRs keeps them working.
 `factory graph validate` warns about a PR whose last step has no
 `assess` (it has no merge grade). `assess` is not allowed in v1alpha1
-graphs, in plans, or on `finally`; `on-fail` accepts only `needs-human`
-for now and is not acted on yet.
+graphs, in plans, or on `finally`.
+
+A grade **fails** when it is not in `pass`. A failing grade at the PR's
+head labels the step's sub-issue `<t>/needs-human`, and the status says
+so; a passing grade at a later head takes that label off again
+(`on-fail: needs-human`, the default and, so far, the only value). A
+maintainer lets the PR go on despite a failing grade by labelling the
+step's sub-issue `<t>/assessment-override`: the next step starts and
+nothing is flagged. To have a step graded again, take its grade line out
+of the keyed comment.
+
+The parent's status comment has an **Assessments** section: a row per
+step with `assess` - its PR, its grade there (struck through once a push
+made it stale, or ⏳ while it is being assessed), whether it passes, and
+what it gates (the next step, or the merge).
+
+A mid-PR step's grade label only carries the grade back: the graph takes
+it off as it records the grade. On a PR whose last step has `assess`, the
+grade label is the graph's: only the last step's grade recorded at the
+PR's head may be on it. The graph takes off a label made stale by a push
+and one a person or another rule put on - labelling the PR
+`good` by hand does nothing. While an assessment is asked for at the
+head, the labels are left to the run.
 
 ### Validating a graph: `factory graph validate`
 

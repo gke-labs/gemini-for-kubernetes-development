@@ -441,8 +441,10 @@ func observeChildren(ctx context.Context, gh GitHub, opts Options, o *Observed) 
 					c.GroupPR.ActedOn = h.ActedOn() || (!h.Draft && containsFold(c.GroupPR.Labels, opts.Trigger+"/auto-merge"))
 				}
 			}
-			// A v1alpha2 step with assess: its PR as its assessment reads it.
-			if st := stepOf(o.Spec, m.Step); st != nil && o.Spec.HasPRs() && st.Assess != nil && c.MergedBotPR == 0 {
+			// A v1alpha2 step with assess, or in a PR whose last step has
+			// it (that step may close with no push of its own, and be
+			// graded on this one's PR): its PR as an assessment reads it.
+			if o.Spec != nil && o.Spec.HasPRs() && c.MergedBotPR == 0 && (assesses(o.Spec, m.Step) || assesses(o.Spec, o.Spec.PRLast(m.Step))) {
 				if c.Assess, err = assessPR(ctx, gh, opts, n, refs); err != nil {
 					return err
 				}
@@ -532,6 +534,12 @@ func groupPR(ctx context.Context, gh GitHub, opts Options, n int, refs []github.
 		return nil, err
 	}
 	return &GroupPR{Number: found.Number, Author: found.Author, Labels: found.Labels, Ready: green}, nil
+}
+
+// assesses is whether step id of s has assess.
+func assesses(s *Spec, id string) bool {
+	st := stepOf(s, id)
+	return st != nil && st.Assess != nil
 }
 
 func stepOf(s *Spec, id string) *Step {
@@ -718,14 +726,14 @@ func applyOne(ctx context.Context, gh GitHub, opts Options, p *Pass, a Action) e
 			return opts.MarkReadyAs(ctx, a.Issue, a.As)
 		}
 		return gh.MarkPullRequestReady(ctx, a.Issue)
-	case ActRemoveChildLabels, ActRemovePRLabels:
+	case ActRemoveChildLabels, ActRemovePRLabels, ActDropGradeLabels, ActClearAssessment:
 		for _, l := range a.Labels {
 			if err := gh.RemoveLabel(ctx, a.Issue, l); err != nil && !github.IsNotFound(err) {
 				return err
 			}
 		}
 		return nil
-	case ActAddChildLabels, ActAddParentLabels, ActAddPRLabels:
+	case ActAddChildLabels, ActAddParentLabels, ActAddPRLabels, ActFlagAssessment:
 		return addLabels(ctx, gh, p, a.Issue, a.Labels)
 	case ActAddChildAssignees:
 		// Not the pass's failure - the rest of the graph goes on - but not
@@ -781,6 +789,12 @@ func describe(a Action, dryRun bool) string {
 		return fmt.Sprintf("%sask for step %s's assessment on #%d", would, a.Step, a.Issue)
 	case ActRecordGrade:
 		return fmt.Sprintf("%srecord step %s's grade %s on #%d", would, a.Step, a.Grade, a.Issue)
+	case ActDropGradeLabels:
+		return fmt.Sprintf("%sunlabel PR #%d %s (not the grade recorded for step %s at its head)", would, a.Issue, strings.Join(a.Labels, ", "), a.Step)
+	case ActFlagAssessment:
+		return fmt.Sprintf("%slabel #%d (step %s) %s: graded %s on #%d", would, a.Issue, a.Step, strings.Join(a.Labels, ", "), a.Grade, a.Of)
+	case ActClearAssessment:
+		return fmt.Sprintf("%sunlabel #%d (step %s) %s: graded %s on #%d", would, a.Issue, a.Step, strings.Join(a.Labels, ", "), a.Grade, a.Of)
 	case ActMarkGroupPRReady:
 		as := ""
 		if a.As != "" {

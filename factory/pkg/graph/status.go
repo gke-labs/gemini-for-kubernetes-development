@@ -73,6 +73,9 @@ func RenderStatus(source string, version int, s *Spec, r Result) string {
 		}
 		b.WriteString("\n</details>\n\n")
 	}
+	if s != nil {
+		b.WriteString(renderAssessments(s, r))
+	}
 	if len(r.MissingLabels) > 0 {
 		var names []string
 		for _, l := range r.MissingLabels {
@@ -270,4 +273,55 @@ func stateIcon(state string) string {
 		return "▶️ Ready"
 	}
 	return "⏳ Pending"
+}
+
+// renderAssessments is the status's Assessments section, for a v1alpha2
+// graph with assess: a row per assessed step - its PR, its grade there
+// (or where its assessment is), and what the grade does: gate the next
+// step, or, on a PR's last step, be the merge grade. Nothing when no step
+// has assess.
+func renderAssessments(s *Spec, r Result) string {
+	var rows []string
+	for _, ss := range r.Steps {
+		st := s.Step(ss.ID)
+		if st == nil || st.Assess == nil {
+			continue
+		}
+		role := "gates " + s.GroupNext(ss.ID)
+		if s.GroupNext(ss.ID) == "" {
+			role = "merge grade"
+		}
+		role += " · passes on " + strings.Join(st.Assess.PassGrades(), ", ")
+		pr, grade, result := "-", "not yet", ""
+		if a := ss.Assess; a != nil {
+			pr = fmt.Sprintf("#%d", a.PR)
+			switch {
+			case a.Grade != "" && a.AtHead:
+				grade = "**" + a.Grade + "**"
+				result = "✅ passes"
+				if !a.Passes {
+					result = "❌ fails"
+				}
+			case a.Running:
+				grade = "⏳ assessing"
+			case a.Asked:
+				grade = "⏳ asked"
+			case a.Grade != "":
+				grade = fmt.Sprintf("~~%s~~ at %s (pushed since)", a.Grade, short(a.Head))
+			}
+			if a.Overridden {
+				result = strings.TrimSpace(result + " · overridden")
+			}
+		} else if ss.State == StepSucceeded {
+			grade = "merged"
+		}
+		if result != "" {
+			role = result + " · " + role
+		}
+		rows = append(rows, fmt.Sprintf("| %s | %s | %s | %s |", ss.ID, pr, grade, role))
+	}
+	if len(rows) == 0 {
+		return ""
+	}
+	return "#### Assessments\n\n| Step | PR | Grade | |\n|---|---|---|---|\n" + strings.Join(rows, "\n") + "\n\n"
 }
