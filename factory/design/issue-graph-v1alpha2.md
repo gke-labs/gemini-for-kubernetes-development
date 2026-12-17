@@ -2,7 +2,7 @@
 
 | Metadata | Details |
 | :--- | :--- |
-| **Status** | Proposal; not built. |
+| **Status** | Building. Step 1: the v1alpha2 reader (`prs:`, expanded into v1alpha1's steps and group gates; `grouped`/`gates` refused on its parents). Next: §6's boundary rule, §5 assessment, `factory graph migrate`. |
 | **Created** | 2026-12-16 |
 | **Builds on** | [issue-graph.md](issue-graph.md) (v1alpha1: steps, `after`, grouping, `requires`), [issue-graph-plans.md](issue-graph-plans.md), [watch-rules.md](watch-rules.md) |
 | **Scope** | `factory/pkg/graph`, the watch's graph subcontroller, `factory graph` CLI; KCC's `.agents/graphs` and `.agents/watch/assess-*` |

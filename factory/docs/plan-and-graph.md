@@ -174,14 +174,52 @@ finally:                # optional: created once every step is done
 
 `finally` is one more sub-issue, created last - not the parent running.
 
+### Pull requests: `prs` (v1alpha2)
+
+By default each step is its own PR, merged before the steps after it
+start. To have steps share a PR, a graph (a template with
+`apiVersion: factory.gemini.google.com/v1alpha2`, or a Breakdown) lists
+its PRs instead of `steps`:
+
+```yaml
+prs:
+  - id: core              # names the PR in other PRs' after; PR and step ids are one namespace
+    steps:                # push to this PR one after another, in this order
+      - {id: api, title: Add the Foo API, body: ...}
+      - {id: storage, title: Store Foo, body: ...}
+  - id: cli
+    after: [core]         # PRs merged before this one's first step starts
+    steps:
+      - {id: cmd, title: The foo command, body: ...}
+  - id: web
+    after: [core]
+    requires:             # optional: labels a person puts on the PRs it is after
+      labels: {any: [approved]}
+    steps:
+      - {id: ui, title: Foo page, body: ...}
+      - {id: docs, title: Document Foo, body: ...}
+```
+
+Each step is still a sub-issue, fixed from its own body. A step after
+the first in its PR starts once the one before has pushed to the PR and
+the PR is green (and reviewed, when the step has `review`). The PR is a
+draft until its last step has pushed, then goes to people like any PR.
+Steps in `prs` have no `after`, `group-gate` or `requires` (those are the
+PR's), a PR of several steps has only `fix` steps, and only a PR's last
+step may have a `checkpoint`. The parent's start block gives no
+`grouped`/`gates` for such a graph: the file says its PRs. (A v1alpha1
+graph with `steps` keeps working, grouped per parent as before.) See
+[design/issue-graph-v1alpha2.md](../design/issue-graph-v1alpha2.md).
+
 ### Validating a graph: `factory graph validate`
 
 Use `factory graph validate` to check a graph before the controller creates
 anything. It checks either:
 
 - **A graph template file** (`.agents/graphs/<name>.yaml`): validates the strict
-  schema (`apiVersion: factory.gemini.google.com/v1alpha1`, `kind: IssueGraph`),
-  unique step IDs, dependency edges (`after`) with no cycles, `then` actions
+  schema (`apiVersion: factory.gemini.google.com/v1alpha1` with `steps`, or
+  `v1alpha2` with `prs`; `kind: IssueGraph`), unique step (and PR) IDs,
+  dependency edges (`after`) with no cycles, `then` actions
   (`fix`, `plan`, `ask`), checkpoints (`stop`), param constraints, and step
   template rendering.
 - **An issue's plan comment** (`--url <issue>`): finds the latest plan comment

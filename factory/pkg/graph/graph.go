@@ -24,10 +24,13 @@ import (
 
 // APIVersion and Kind are a template file's schema header: not a
 // Kubernetes resource, a way for the format to evolve and for tools to
-// recognise a graph file.
+// recognise a graph file. APIVersion is v1alpha1's: steps with after
+// edges, grouped per parent (Start.Grouped, Start.Gates). APIVersionV2's
+// file says its pull requests itself (Spec.PRs; design/issue-graph-v1alpha2.md).
 const (
-	APIVersion = "factory.gemini.google.com/v1alpha1"
-	Kind       = "IssueGraph"
+	APIVersion   = "factory.gemini.google.com/v1alpha1"
+	APIVersionV2 = "factory.gemini.google.com/v1alpha2"
+	Kind         = "IssueGraph"
 )
 
 // What a step's child does first (Step.Then).
@@ -68,7 +71,17 @@ type Spec struct {
 	// MaxActive is how many steps may be open at once; 0 is the default, 1.
 	MaxActive int      `yaml:"maxActive,omitempty"`
 	Defaults  Defaults `yaml:"defaults,omitempty"`
-	Steps     []Step   `yaml:"steps"`
+	// Steps are v1alpha1's steps, each with its after edges. A v1alpha2
+	// graph gives PRs instead, and Steps is made from them (expandPRs).
+	Steps []Step `yaml:"steps,omitempty"`
+	// PRs are a v1alpha2 graph's pull requests: after edges between them
+	// (each merged first), and in each the steps that push to it, in
+	// order. Parsing fills Steps from them: each PR's first step is after
+	// the last steps of the PRs it is after, every other step after the
+	// one before it, and each PR's last step is a group gate. So the
+	// graph runs grouped (Grouped) exactly as its file says, with no
+	// grouping from the parent.
+	PRs []PR `yaml:"prs,omitempty"`
 	// Finally is the optional step created once every other step is done.
 	Finally *Step `yaml:"finally,omitempty"`
 	// PRLabelsFromParent are the parent's labels that go on the open bot
@@ -77,6 +90,22 @@ type Spec struct {
 	// PR of its graph labelled, and takes it off to have the graph take off
 	// what it put there. A template's only: a plan is an agent's writing.
 	PRLabelsFromParent []string `yaml:"pr-labels-from-parent,omitempty"`
+}
+
+// PR is a v1alpha2 graph's pull request: the steps that push to it, in
+// order, once the PRs it is after have merged.
+type PR struct {
+	// ID names the PR in other PRs' after; unique among PRs and steps.
+	ID string `yaml:"id"`
+	// After are the PRs that must be done (merged, or closed needing no
+	// change) before this PR's first step starts.
+	After []string `yaml:"after,omitempty"`
+	// Requires are labels the PRs this one is after must carry before its
+	// first step starts: a judgement a person makes with a label.
+	Requires Requires `yaml:"requires,omitempty"`
+	// Steps push to the PR one after another, in this order. Each is a
+	// child issue, as in v1alpha1, without after, group-gate or requires.
+	Steps []Step `yaml:"steps"`
 }
 
 // Defaults apply to every step unless the step overrides them.
@@ -298,6 +327,158 @@ func (s Spec) GroupNext(id string) string {
 	return ""
 }
 
+// HasPRs is whether the graph gives its pull requests (v1alpha2's prs).
+func (s Spec) HasPRs() bool { return len(s.PRs) > 0 }
+
+// Grouped is whether a v1alpha2 graph runs grouped: some PR of it has more
+// than one step. A v1alpha1 graph's grouping is its parent's
+// (Start.Grouped).
+func (s Spec) Grouped() bool {
+	return slices.ContainsFunc(s.PRs, func(p PR) bool { return len(p.Steps) > 1 })
+}
+
+// PROf is the id of the v1alpha2 PR the step of id pushes to; "" for a
+// v1alpha1 graph, the finally step, or no such step.
+func (s Spec) PROf(id string) string {
+	for _, p := range s.PRs {
+		if slices.ContainsFunc(p.Steps, func(st Step) bool { return st.ID == id }) {
+			return p.ID
+		}
+	}
+	return ""
+}
+
+// expandPRs checks a v1alpha2 graph's PRs as PRs - ids, after edges
+// between PRs without a cycle, what a step in a PR may have - and fills
+// Steps from them (Spec.PRs). Step-level checks are Validate's, on the
+// steps made.
+func (s *Spec) expandPRs() error {
+	if len(s.Steps) > 0 {
+		return errors.New("steps: a v1alpha2 graph's steps are in its prs, each PR listing the steps that push to it")
+	}
+	ids := map[string]bool{}
+	stepIDs := map[string]bool{}
+	for i, p := range s.PRs {
+		where := fmt.Sprintf("prs[%d]", i)
+		if p.ID != "" {
+			where = "pr " + p.ID
+		}
+		switch {
+		case p.ID == "":
+			return fmt.Errorf("%s: no id", where)
+		case p.ID == FinallyID:
+			return fmt.Errorf("%s: %q is the finally step's id", where, FinallyID)
+		case !stepIDRE.MatchString(p.ID):
+			return fmt.Errorf("%s: the id is not lowercase letters, digits and dashes, starting with a letter", where)
+		case ids[p.ID]:
+			return fmt.Errorf("%s: the id is given twice", where)
+		case len(p.Steps) == 0:
+			return fmt.Errorf("%s: no steps", where)
+		case !p.Requires.IsZero() && len(p.After) == 0:
+			return fmt.Errorf("%s: requires labels with no after: they are checked on the PRs it is after", where)
+		}
+		ids[p.ID] = true
+		for j, st := range p.Steps {
+			at := fmt.Sprintf("%s: steps[%d]", where, j)
+			if st.ID != "" {
+				at = fmt.Sprintf("%s: step %s", where, st.ID)
+				stepIDs[st.ID] = true
+			}
+			switch {
+			case len(st.After) > 0:
+				return fmt.Errorf("%s: after is a PR's in v1alpha2: a PR's steps run in the order listed, and a PR's after names the PRs merged before it", at)
+			case st.GroupGate:
+				return fmt.Errorf("%s: group-gate is v1alpha1's: a PR ends where its steps do", at)
+			case !st.Requires.IsZero():
+				return fmt.Errorf("%s: requires is a PR's in v1alpha2", at)
+			case len(p.Steps) > 1 && st.ThenOrDefault() != ThenFix:
+				return fmt.Errorf("%s: then %s: a PR of several steps has only fix steps (a step that is planned or asked is a PR of its own)", at, st.ThenOrDefault())
+			case len(st.Checkpoint) > 0 && j != len(p.Steps)-1:
+				return fmt.Errorf("%s: a checkpoint acts once its PR merges, so only a PR's last step may have one", at)
+			}
+		}
+	}
+	for _, p := range s.PRs {
+		if stepIDs[p.ID] {
+			return fmt.Errorf("pr %s: a step has the same id; PR and step ids are one namespace", p.ID)
+		}
+		for _, a := range p.After {
+			switch {
+			case a == p.ID:
+				return fmt.Errorf("pr %s: after itself", p.ID)
+			case stepIDs[a]:
+				return fmt.Errorf("pr %s: after %s, a step: a PR is after other PRs", p.ID, a)
+			case !ids[a]:
+				return fmt.Errorf("pr %s: after %s, which is no PR of the graph", p.ID, a)
+			}
+		}
+	}
+	if cycle := prCycle(s.PRs); cycle != "" {
+		return fmt.Errorf("prs: a cycle: %s", cycle)
+	}
+	last := map[string]string{}
+	for _, p := range s.PRs {
+		last[p.ID] = p.Steps[len(p.Steps)-1].ID
+	}
+	for _, p := range s.PRs {
+		for j, st := range p.Steps {
+			st.After = nil
+			if j == 0 {
+				for _, a := range p.After {
+					st.After = append(st.After, last[a])
+				}
+				st.Requires = p.Requires
+			} else {
+				st.After = []string{p.Steps[j-1].ID}
+			}
+			st.GroupGate = j == len(p.Steps)-1
+			s.Steps = append(s.Steps, st)
+		}
+	}
+	return nil
+}
+
+// prCycle is a cycle among PRs' after edges, "a -> b -> a"; "" for none.
+func prCycle(prs []PR) string {
+	after := map[string][]string{}
+	for _, p := range prs {
+		after[p.ID] = p.After
+	}
+	const (
+		unseen = iota
+		visiting
+		visited
+	)
+	state := map[string]int{}
+	var path []string
+	var visit func(id string) string
+	visit = func(id string) string {
+		switch state[id] {
+		case visiting:
+			i := slices.Index(path, id)
+			return strings.Join(append(slices.Clone(path[i:]), id), " -> ")
+		case visited:
+			return ""
+		}
+		state[id] = visiting
+		path = append(path, id)
+		for _, a := range after[id] {
+			if c := visit(a); c != "" {
+				return c
+			}
+		}
+		path = path[:len(path)-1]
+		state[id] = visited
+		return ""
+	}
+	for _, p := range prs {
+		if c := visit(p.ID); c != "" {
+			return c
+		}
+	}
+	return ""
+}
+
 // RequiresLabelsAfter is whether a step after the step of id requires
 // labels (Step.Requires): the PR carrying id's work is then read for them,
 // even once id's child has closed.
@@ -314,11 +495,22 @@ func ParseTemplate(data []byte) (*Template, error) {
 	if err := decodeStrict(data, &t); err != nil {
 		return nil, err
 	}
-	if t.APIVersion != APIVersion || t.Kind != Kind {
-		return nil, fmt.Errorf("apiVersion/kind is %q/%q, not %s/%s", t.APIVersion, t.Kind, APIVersion, Kind)
+	if (t.APIVersion != APIVersion && t.APIVersion != APIVersionV2) || t.Kind != Kind {
+		return nil, fmt.Errorf("apiVersion/kind is %q/%q, not %s (or %s)/%s", t.APIVersion, t.Kind, APIVersion, APIVersionV2, Kind)
 	}
 	if t.Metadata.Name == "" {
 		return nil, errors.New("metadata.name is not set")
+	}
+	switch {
+	case t.APIVersion == APIVersion && t.Spec.HasPRs():
+		return nil, fmt.Errorf("prs is %s's; a %s graph has steps", APIVersionV2, APIVersion)
+	case t.APIVersion == APIVersionV2:
+		if !t.Spec.HasPRs() {
+			return nil, fmt.Errorf("a %s graph has prs, each listing the steps that push to it", APIVersionV2)
+		}
+		if err := t.Spec.expandPRs(); err != nil {
+			return nil, err
+		}
 	}
 	return &t, nil
 }
@@ -337,6 +529,11 @@ func ParsePlanBlock(markdown string) (*Spec, error) {
 	}
 	if len(s.Params) > 0 {
 		return nil, errors.New("the plan's graph block: params are a template's; a plan's steps have none")
+	}
+	if s.HasPRs() {
+		if err := s.expandPRs(); err != nil {
+			return nil, fmt.Errorf("the plan's graph block: %w", err)
+		}
 	}
 	return &s, nil
 }
