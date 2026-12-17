@@ -1,0 +1,210 @@
+package graph
+
+import (
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/graph/graphtest"
+)
+
+// assessGraph is one PR of three steps: mockgcp graded and gating
+// controller (good or fair), validate-promotion graded as the merge grade.
+const assessGraph = "apiVersion: factory.gemini.google.com/v1alpha2\nkind: IssueGraph\nmetadata: {name: bf}\nspec:\n  prs:\n" +
+	"    - id: direct\n      steps:\n" +
+	"        - {id: mockgcp, title: M, body: m, assess: {recipe: assess-mockgcp, pass: [good, fair]}}\n" +
+	"        - {id: controller, title: C, body: c}\n" +
+	"        - {id: vp, title: V, body: v, assess: {recipe: assess-vp}}\n"
+
+const h1, h2 = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+
+func assessed(pr AssessPR) func(Child) Child {
+	return func(c Child) Child { p := pr; c.Assess = &p; return c }
+}
+
+func graded(step, head, grade string) AssessComment {
+	return AssessComment{Grades: []Grade{{Step: step, Head: head, Grade: grade}}}
+}
+
+func asked(step, recipe, head string) AssessComment {
+	return AssessComment{Request: &AssessRequest{Step: step, Recipe: recipe, Head: head}}
+}
+
+func TestReconcileAssessments(t *testing.T) {
+	s := parseValid(t, assessGraph)
+	run := func(children map[string][]Child) Result {
+		o := groupedObserved(s, withFirst(children))
+		o.Grouped = true
+		return Reconcile(o)
+	}
+	mock := func(pr AssessPR, ready bool) Child {
+		return assessed(pr)(inPR(open(101), 500, ready))
+	}
+	waiting := func(r Result, id string) string {
+		for _, ss := range r.Steps {
+			if ss.ID == id {
+				return ss.State + ": " + ss.Waiting
+			}
+		}
+		return ""
+	}
+
+	// Pushed but not ready: nothing asked.
+	r := run(map[string][]Child{"mockgcp": {mock(AssessPR{Number: 500, Head: h1, Draft: true}, false)}})
+	if len(r.Actions) != 0 {
+		t.Errorf("not ready: %v", kinds(r))
+	}
+	// Ready: asked for, with the grade labels off; controller waits.
+	r = run(map[string][]Child{"mockgcp": {mock(AssessPR{Number: 500, Head: h1, Draft: true, Labels: []string{"overseer/assessment/good"}}, true)}})
+	if got := strings.Join(kinds(r), ","); got != "ask-assessment:mockgcp" {
+		t.Fatalf("ready: %s", got)
+	}
+	a := r.Actions[0]
+	if req, ok := ParseAssessRequest(a.Body); !ok || req != (AssessRequest{Step: "mockgcp", Recipe: "assess-mockgcp", Head: h1}) || !IsAssessComment(a.Body) ||
+		strings.Join(a.Labels, ",") != "overseer/graph-assess" || strings.Join(a.Unlabel, ",") != "overseer/assessment/good" || a.Issue != 500 {
+		t.Errorf("ask: %+v", a)
+	}
+	if w := waiting(r, "controller"); w != "Pending: the assessment of step mockgcp on #500" {
+		t.Errorf("controller: %s", w)
+	}
+	// Asked, the label on: the run is queued or running.
+	r = run(map[string][]Child{"mockgcp": {mock(AssessPR{Number: 500, Head: h1, Draft: true, CommentID: 9, Labels: []string{"overseer/graph-assess"}, Comment: asked("mockgcp", "assess-mockgcp", h1)}, true)}})
+	if len(r.Actions) != 0 {
+		t.Errorf("running: %v", kinds(r))
+	}
+	// The run ended with a grade label: recorded, in the same comment.
+	r = run(map[string][]Child{"mockgcp": {mock(AssessPR{Number: 500, Head: h1, Draft: true, CommentID: 9, Labels: []string{"overseer/assessment/fair"}, Comment: asked("mockgcp", "assess-mockgcp", h1)}, true)}})
+	if got := strings.Join(kinds(r), ","); got != "record-grade:mockgcp" {
+		t.Fatalf("graded: %s", got)
+	}
+	if a := r.Actions[0]; a.CommentID != 9 || a.Grade != GradeFair {
+		t.Errorf("record: %+v", a)
+	} else if c := ParseAssessComment(a.Body); c.Request != nil || len(c.Grades) != 1 || c.Grades[0] != (Grade{Step: "mockgcp", Head: h1, Grade: GradeFair}) {
+		t.Errorf("recorded comment: %+v", c)
+	}
+	// The run ended with no grade: asked again, the label alone.
+	r = run(map[string][]Child{"mockgcp": {mock(AssessPR{Number: 500, Head: h1, Draft: true, CommentID: 9, Comment: asked("mockgcp", "assess-mockgcp", h1)}, true)}})
+	if got := strings.Join(kinds(r), ","); got != "ask-assessment:mockgcp" || r.Actions[0].Body != "" || strings.Join(r.Actions[0].Labels, ",") != "overseer/graph-assess" {
+		t.Errorf("failed run: %s %+v", got, r.Actions)
+	}
+	// A grade in pass at the head: controller continues the PR.
+	r = run(map[string][]Child{"mockgcp": {mock(AssessPR{Number: 500, Head: h1, Draft: true, CommentID: 9, Comment: graded("mockgcp", h1, GradeFair)}, true)}})
+	if got := strings.Join(kinds(r), ","); got != "create-child:controller" {
+		t.Errorf("passed: %s", got)
+	}
+	// A grade not in pass: controller waits, saying why.
+	r = run(map[string][]Child{"mockgcp": {mock(AssessPR{Number: 500, Head: h1, Draft: true, CommentID: 9, Comment: graded("mockgcp", h1, GradePoor)}, true)}})
+	if w := waiting(r, "controller"); len(r.Actions) != 0 || w != "Pending: step mockgcp graded poor on #500, not one of good, fair" {
+		t.Errorf("poor: %v %s", kinds(r), w)
+	}
+	// A grade of an earlier head: asked again at this one.
+	r = run(map[string][]Child{"mockgcp": {mock(AssessPR{Number: 500, Head: h2, Draft: true, CommentID: 9, Comment: graded("mockgcp", h1, GradeGood)}, true)}})
+	if got := strings.Join(kinds(r), ","); got != "ask-assessment:mockgcp" {
+		t.Errorf("stale grade: %s", got)
+	} else if c := ParseAssessComment(r.Actions[0].Body); c.Request.Head != h2 || len(c.Grades) != 1 {
+		t.Errorf("stale grade: asks %+v, keeps %+v", c.Request, c.Grades)
+	}
+	// Once controller started, a later push does not have mockgcp graded again.
+	r = run(map[string][]Child{
+		"mockgcp":    {mock(AssessPR{Number: 500, Head: h2, Draft: true, CommentID: 9, Comment: graded("mockgcp", h1, GradeGood)}, true)},
+		"controller": {open(102)},
+	})
+	if len(r.Actions) != 0 {
+		t.Errorf("after controller started: %v", kinds(r))
+	}
+
+	// The last step: graded once the PR is handed to people, not before.
+	last := func(pr AssessPR) map[string][]Child {
+		return map[string][]Child{
+			"mockgcp":    {inPR(open(101), 500, true)},
+			"controller": {inPR(open(102), 500, true)},
+			"vp":         {assessed(pr)(inPR(open(103), 500, true))},
+		}
+	}
+	if r = run(last(AssessPR{Number: 500, Head: h2, Draft: true})); len(r.Actions) != 0 {
+		t.Errorf("last step, a draft: %v", kinds(r))
+	}
+	r = run(last(AssessPR{Number: 500, Head: h2, Labels: []string{"overseer/ready-for-human"}}))
+	if got := strings.Join(kinds(r), ","); got != "ask-assessment:vp" {
+		t.Errorf("last step, handed over: %s", got)
+	}
+}
+
+// withFirst gives assessGraph's children the markers the reconciler made
+// them with.
+func withFirst(children map[string][]Child) map[string][]Child {
+	marks := map[string]struct {
+		group string
+		last  bool
+	}{"mockgcp": {GroupFirst, false}, "controller": {GroupNext, false}, "vp": {GroupNext, true}}
+	out := map[string][]Child{}
+	for id, cs := range children {
+		for _, c := range cs {
+			c.Group, c.Last = marks[id].group, marks[id].last
+			out[id] = append(out[id], c)
+		}
+	}
+	return out
+}
+
+func TestAssessValidation(t *testing.T) {
+	head := "apiVersion: factory.gemini.google.com/v1alpha2\nkind: IssueGraph\nmetadata: {name: g}\nspec:\n  prs:\n"
+	for _, tc := range []struct{ name, file, want string }{
+		{"v1alpha1", "apiVersion: factory.gemini.google.com/v1alpha1\nkind: IssueGraph\nmetadata: {name: g}\nspec:\n  steps: [{id: s, title: T, body: b, assess: {recipe: r}}]\n", "assess is factory.gemini.google.com/v1alpha2's"},
+		{"a bad recipe", head + "    - {id: p, steps: [{id: s, title: T, body: b, assess: {recipe: ../x}}]}\n", "not a recipe name"},
+		{"a bad grade", head + "    - {id: p, steps: [{id: s, title: T, body: b, assess: {recipe: r, pass: [great]}}]}\n", "not one of good, fair, poor"},
+		{"a grade twice", head + "    - {id: p, steps: [{id: s, title: T, body: b, assess: {recipe: r, pass: [good, good]}}]}\n", "given twice"},
+		{"on-fail fix (not built)", head + "    - {id: p, steps: [{id: s, title: T, body: b, assess: {recipe: r, on-fail: fix}}]}\n", "on-fail"},
+	} {
+		tp, err := ParseTemplate([]byte(tc.file))
+		if err == nil {
+			err = tp.Validate()
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+		}
+	}
+	plan := "```yaml graph\nprs:\n  - {id: p, steps: [{id: s, title: T, body: b, assess: {recipe: r}}]}\n```\n"
+	if s, err := ParsePlanBlock(plan); err == nil {
+		err = s.ValidatePlan()
+		if err == nil || !strings.Contains(err.Error(), "a plan") {
+			t.Errorf("a plan's assess: %v", err)
+		}
+	}
+	s := parseValid(t, head+"    - {id: a, steps: [{id: s, title: T, body: b}]}\n    - {id: c, after: [a], steps: [{id: t, title: T, body: b, assess: {recipe: r}}]}\n")
+	if w := s.Warnings(); len(w) != 1 || !strings.Contains(w[0], "pr a ends at step s") {
+		t.Errorf("warnings: %v", w)
+	}
+}
+
+// The watch's pass: asks on the PR, records the grade the run left, and
+// starts the next step on it.
+func TestSyncAssessment(t *testing.T) {
+	f := graphtest.New()
+	f.Files[".agents/graphs/bf.yaml"] = assessGraph
+	f.Issues[100] = &graphtest.Issue{Title: "Migrate X", Body: "```factory-graph\ngraph: bf\n```\n", Author: "alice", Assoc: "MEMBER", Open: true}
+	opts := Options{Issue: 100, Trigger: "overseer", BotLogin: "watcher", Pool: []string{"lovelace-coder-bot", "watcher"}}
+	sync(t, f, opts)
+	mock := childOf(f, 100, "mockgcp")
+	f.Issues[500] = &graphtest.Issue{Title: "Mock X", Body: "Fixes #" + strconv.Itoa(mock), Author: "lovelace-coder-bot", Open: true, IsPR: true, Draft: true, Head: h1, Checks: []string{"success"}, Labels: []string{"overseer"}}
+	f.Issues[mock].Refs = []int{500}
+
+	sync(t, f, opts)
+	pr := f.Issues[500]
+	if !containsFold(pr.Labels, "overseer/graph-assess") || len(pr.Comments) != 1 || AssessRecipe(pr.Comments, "watcher", h1) != "assess-mockgcp" {
+		t.Fatalf("asked: labels %v, comments %d", pr.Labels, len(pr.Comments))
+	}
+	if childOf(f, 100, "controller") != 0 {
+		t.Fatal("controller started before mockgcp was graded")
+	}
+	// The run: its grade label on, the trigger label off.
+	pr.Labels = []string{"overseer", "overseer/assessment/good"}
+	sync(t, f, opts)
+	if c := ParseAssessComment(pr.Comments[0].GetBody()); len(pr.Comments) != 1 || len(c.Grades) != 1 || c.Grades[0].Grade != GradeGood || c.Request != nil {
+		t.Fatalf("recorded: %d comments, %+v", len(pr.Comments), c)
+	}
+	sync(t, f, opts)
+	if childOf(f, 100, "controller") == 0 {
+		t.Error("controller did not start on a passing grade")
+	}
+}

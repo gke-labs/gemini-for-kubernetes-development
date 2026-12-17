@@ -143,6 +143,9 @@ func validateGraphTemplate(out io.Writer, path string) (*graph.Spec, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	fmt.Fprintf(out, "%s: graph %s is valid\n", path, t.Metadata.Name)
+	for _, w := range t.Spec.Warnings() {
+		fmt.Fprintf(out, "warning: %s\n", w)
+	}
 	describeGraph(out, &t.Spec)
 	return &t.Spec, nil
 }
@@ -201,6 +204,12 @@ func describeGraph(out io.Writer, s *graph.Spec) {
 		}
 		if pr := s.PROf(id); pr != "" {
 			extra += "  pr " + pr
+		}
+		if a := st.Assess; a != nil {
+			extra += "  assess " + a.Recipe
+			if len(a.Pass) > 0 {
+				extra += " pass " + strings.Join(a.Pass, "|")
+			}
 		}
 		fmt.Fprintf(out, "  %-20s after %-24s then %-5s%s  %s\n", id, after, st.ThenOrDefault(), extra, st.Title)
 	}

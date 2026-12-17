@@ -78,6 +78,9 @@ func (s *Spec) validate(plan bool) error {
 		if err := st.validateFields(plan); err != nil {
 			return fmt.Errorf("%s: %w", where, err)
 		}
+		if st.Assess != nil && !s.HasPRs() {
+			return fmt.Errorf("%s: assess is %s's (a graph with prs); a %s graph's steps are graded by the repository's rules", where, APIVersionV2, APIVersion)
+		}
 	}
 	for _, st := range s.Steps {
 		if !st.Requires.IsZero() && len(st.After) == 0 {
@@ -109,6 +112,9 @@ func (s *Spec) validate(plan bool) error {
 		}
 		if err := f.validateFields(plan); err != nil {
 			return fmt.Errorf("finally: %w", err)
+		}
+		if f.Assess != nil && !s.HasPRs() {
+			return fmt.Errorf("finally: assess is %s's (a graph with prs)", APIVersionV2)
 		}
 	}
 	return nil
@@ -154,7 +160,37 @@ func (st Step) validateFields(plan bool) error {
 			return errors.New("an empty label")
 		}
 	}
+	if a := st.Assess; a != nil {
+		switch {
+		case plan:
+			return errors.New("assess is a template's: a plan, an agent's writing, may not choose how its own work is graded")
+		case !recipeRE.MatchString(a.Recipe):
+			return fmt.Errorf("assess.recipe %q is not a recipe name", a.Recipe)
+		case a.OnFail != "" && a.OnFail != OnFailNeedsHuman:
+			return fmt.Errorf("assess.on-fail %q is not %s", a.OnFail, OnFailNeedsHuman)
+		}
+		for i, g := range a.Pass {
+			if !slices.Contains(Grades, g) {
+				return fmt.Errorf("assess.pass: %q is not one of %s", g, strings.Join(Grades, ", "))
+			}
+			if slices.Contains(a.Pass[:i], g) {
+				return fmt.Errorf("assess.pass: %s is given twice", g)
+			}
+		}
+	}
 	return st.Requires.validate()
+}
+
+// Warnings are what a valid graph may not mean: a v1alpha2 PR whose last
+// step has no assess gets no merge grade, so it never auto-merges.
+func (s *Spec) Warnings() []string {
+	var out []string
+	for _, p := range s.PRs {
+		if last := p.Steps[len(p.Steps)-1]; last.Assess == nil {
+			out = append(out, fmt.Sprintf("pr %s ends at step %s, which has no assess: the PR gets no merge grade, so it won't auto-merge", p.ID, last.ID))
+		}
+	}
+	return out
 }
 
 // validate checks a step's requires on its own: label names given once

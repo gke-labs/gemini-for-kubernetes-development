@@ -159,7 +159,7 @@ func (f *Fake) GetPullRequest(_ context.Context, n int) (*githubv39.PullRequest,
 	if err != nil || !is.IsPR {
 		return nil, fmt.Errorf("no PR #%d", n)
 	}
-	return &githubv39.PullRequest{Number: githubv39.Int(n), Head: &githubv39.PullRequestBranch{SHA: githubv39.String(is.Head)}}, nil
+	return &githubv39.PullRequest{Number: githubv39.Int(n), Draft: githubv39.Bool(is.Draft), Head: &githubv39.PullRequestBranch{SHA: githubv39.String(is.Head)}}, nil
 }
 
 func (f *Fake) ListCheckRuns(_ context.Context, ref string) ([]*githubv39.CheckRun, error) {

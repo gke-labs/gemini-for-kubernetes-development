@@ -128,6 +128,9 @@ type Child struct {
 	// child), its receipt: the step stands for work done outside the graph,
 	// no issue of its own (Number 0).
 	Before string
+	// Assess is, for an open child of a step with assess, the PR its work
+	// is in, as its assessment reads it; nil when not read or none yet.
+	Assess *AssessPR
 }
 
 // Receipt is a done step's receipt as observed: the PR that did its work
@@ -233,6 +236,11 @@ const (
 	// ActMarkGroupPRReady marks a group's PR ready for review when the
 	// group's last step closed needing no change: no push of its marks it.
 	ActMarkGroupPRReady = "mark-group-pr-ready"
+	// A v1alpha2 step's assessment (design/issue-graph-v1alpha2.md §5.2):
+	// ask for it on the step's PR (the keyed comment, the grade labels
+	// off, <trigger>/graph-assess on), and record the grade it gave.
+	ActAskAssessment = "ask-assessment"
+	ActRecordGrade   = "record-grade"
 	// ActAddPRLabels and ActRemovePRLabels keep the parent's labels the
 	// template names (Spec.PRLabelsFromParent) on the open PRs carrying the
 	// children's work.
@@ -270,6 +278,14 @@ type Action struct {
 	// Regrouped is, for a group's PR to mark ready, that a v1alpha2 file
 	// now ends the PR at the step that pushed last (Spec.withMarkerEnds).
 	Regrouped bool
+	// CommentID is, for an assessment to ask for or a grade to record, the
+	// PR's graph-assess keyed comment to edit (0: write one), Body its new
+	// body ("" leaves it); Unlabel are labels to take off the PR (Labels,
+	// to put on).
+	CommentID int64
+	Unlabel   []string
+	// Grade is a grade to record (ActRecordGrade).
+	Grade string
 }
 
 // Reconcile decides one pass over a graph: from the steps, the params and
@@ -442,6 +458,10 @@ func Reconcile(o Observed) Result {
 				}
 			}
 		}
+	}
+	// A v1alpha2 graph's assessments.
+	if s.HasPRs() {
+		r.Actions = append(r.Actions, assessments(s, ids, canonical, o.Trigger)...)
 	}
 	// A v1alpha2 graph's file that ends a PR at a step made to go on to
 	// another (its marker grouped, not last): that step's push is the
@@ -695,6 +715,11 @@ func statuses(s *Spec, ids []string, canonical map[string]Child, grouped bool) [
 				v = StepPending
 			}
 		}
+		if v == StepReady {
+			if waiting = unmetAssessment(s, s.GroupPrev(id), canonical); waiting != "" {
+				v = StepPending
+			}
+		}
 		ss := StepStatus{ID: id, State: v, Child: canonical[id].Number, Waiting: waiting, Before: canonical[id].Before}
 		if pr := canonical[id].GroupPR; pr != nil {
 			ss.PR = pr.Number
@@ -724,6 +749,109 @@ func unmetRequires(st *Step, canonical map[string]Child) string {
 		return fmt.Sprintf("#%d needs %s", pr, st.Requires.Labels)
 	}
 	return ""
+}
+
+// unmetAssessment is what a step continuing prev's PR still waits for when
+// prev's assess gates it (Assess.Gates): a grade of prev at the PR's head,
+// in prev's pass. "" when nothing holds it (no prev, prev's assess has no
+// pass, or its grade passes).
+func unmetAssessment(s *Spec, prev string, canonical map[string]Child) string {
+	if prev == "" {
+		return ""
+	}
+	st := s.Step(prev)
+	if st == nil || !st.Assess.Gates() {
+		return ""
+	}
+	pr := canonical[prev].Assess
+	if pr == nil {
+		return fmt.Sprintf("the assessment of step %s", prev)
+	}
+	grade, ok := pr.Comment.GradeAt(prev, pr.Head)
+	switch {
+	case !ok:
+		return fmt.Sprintf("the assessment of step %s on #%d", prev, pr.Number)
+	case !st.Assess.Passes(grade, false):
+		return fmt.Sprintf("step %s graded %s on #%d, not one of %s", prev, grade, pr.Number, strings.Join(st.Assess.Pass, ", "))
+	}
+	return ""
+}
+
+// assessments are the actions a v1alpha2 graph's assessments take this
+// pass (design/issue-graph-v1alpha2.md §5): for each open child of a step
+// with assess whose assessment is due and has no grade at its PR's head -
+// ask for it, wait for the run, record the grade it gave, or ask again
+// after a run that gave none. Due is, mid-PR, the step's push ready and
+// the next step not started; on a PR's last step, the PR handed to people
+// (ready-for-human, not a draft).
+func assessments(s *Spec, ids []string, canonical map[string]Child, trigger string) []Action {
+	var out []Action
+	asking := trigger + "/graph-assess"
+	for _, id := range ids {
+		st, c := s.Step(id), canonical[id]
+		if st == nil || st.Assess == nil || !c.Open || c.Assess == nil {
+			continue
+		}
+		pr := c.Assess
+		next := s.GroupNext(id)
+		var due bool
+		if next == "" {
+			due = !pr.Draft && containsFold(pr.Labels, trigger+"/ready-for-human")
+		} else {
+			_, started := canonical[next]
+			due = c.GroupPR != nil && c.GroupPR.Ready && !started
+		}
+		if !due || pr.Head == "" {
+			continue
+		}
+		if _, ok := pr.Comment.GradeAt(id, pr.Head); ok {
+			continue
+		}
+		req := pr.Comment.Request
+		asked := req != nil && req.Step == id && req.Head == pr.Head
+		grade := gradeLabel(pr.Labels, trigger)
+		switch {
+		case asked && containsFold(pr.Labels, asking):
+			// Asked: queued or running.
+		case asked && grade != "":
+			g := Grade{Step: id, Head: pr.Head, Grade: grade}
+			out = append(out, Action{Kind: ActRecordGrade, Step: id, Issue: pr.Number, CommentID: pr.CommentID, Body: pr.Comment.with(g).Body(1), Grade: grade})
+		case asked:
+			// The run ended without a grade (it failed): ask again; the
+			// rule's cooldown and give-up pace it.
+			out = append(out, Action{Kind: ActAskAssessment, Step: id, Issue: pr.Number, Labels: []string{asking}})
+		default:
+			cm := pr.Comment
+			cm.Request = &AssessRequest{Step: id, Recipe: st.Assess.Recipe, Head: pr.Head}
+			out = append(out, Action{Kind: ActAskAssessment, Step: id, Issue: pr.Number, CommentID: pr.CommentID, Body: cm.Body(1),
+				Unlabel: gradeLabels(pr.Labels, trigger), Labels: []string{asking}})
+		}
+	}
+	return out
+}
+
+// gradeLabel is the grade a PR's <trigger>/assessment/<grade> label gives,
+// the best when it has several; "" for none.
+func gradeLabel(labels []string, trigger string) string {
+	for _, g := range Grades {
+		if containsFold(labels, trigger+"/assessment/"+g) {
+			return g
+		}
+	}
+	return ""
+}
+
+// gradeLabels are the PR's grade labels, as named on it.
+func gradeLabels(labels []string, trigger string) []string {
+	var out []string
+	for _, l := range labels {
+		for _, g := range Grades {
+			if strings.EqualFold(l, trigger+"/assessment/"+g) {
+				out = append(out, l)
+			}
+		}
+	}
+	return out
 }
 
 // issuesURL is where a parent's repository keeps its issues, from the

@@ -441,6 +441,12 @@ func observeChildren(ctx context.Context, gh GitHub, opts Options, o *Observed) 
 					c.GroupPR.ActedOn = h.ActedOn() || (!h.Draft && containsFold(c.GroupPR.Labels, opts.Trigger+"/auto-merge"))
 				}
 			}
+			// A v1alpha2 step with assess: its PR as its assessment reads it.
+			if st := stepOf(o.Spec, m.Step); st != nil && o.Spec.HasPRs() && st.Assess != nil && c.MergedBotPR == 0 {
+				if c.Assess, err = assessPR(ctx, gh, opts, n, refs); err != nil {
+					return err
+				}
+			}
 		case !c.NotPlanned && o.Spec != nil && o.Spec.RequiresLabelsAfter(m.Step):
 			// A step after this one waits on labels of the PR that carried
 			// its work: find the newest bot PR referencing it that merged.
@@ -526,6 +532,45 @@ func groupPR(ctx context.Context, gh GitHub, opts Options, n int, refs []github.
 		return nil, err
 	}
 	return &GroupPR{Number: found.Number, Author: found.Author, Labels: found.Labels, Ready: green}, nil
+}
+
+func stepOf(s *Spec, id string) *Step {
+	if s == nil {
+		return nil
+	}
+	return s.Step(id)
+}
+
+// assessPR is the open bot PR that fixes child n, as a step's assessment
+// reads it: its head, whether it is a draft, its labels and the watcher's
+// graph-assess keyed comment on it. nil when there is none yet.
+func assessPR(ctx context.Context, gh GitHub, opts Options, n int, refs []github.IssueRef) (*AssessPR, error) {
+	fixes := fixesRE(n)
+	var found *github.IssueRef
+	for i, r := range refs {
+		if r.IsPR && r.Open && slices.ContainsFunc(opts.Pool, func(b string) bool { return strings.EqualFold(b, r.Author) }) &&
+			fixes.MatchString(r.Body) && (found == nil || r.Number > found.Number) {
+			found = &refs[i]
+		}
+	}
+	if found == nil {
+		return nil, nil
+	}
+	pr, err := gh.GetPullRequest(ctx, found.Number)
+	if err != nil {
+		return nil, err
+	}
+	out := &AssessPR{Number: found.Number, Author: found.Author, Head: pr.GetHead().GetSHA(), Draft: pr.GetDraft(), Labels: found.Labels}
+	comments, err := gh.ListIssueComments(ctx, found.Number)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range comments {
+		if strings.EqualFold(c.GetUser().GetLogin(), opts.BotLogin) && IsAssessComment(c.GetBody()) {
+			out.CommentID, out.Comment = c.GetID(), ParseAssessComment(c.GetBody())
+		}
+	}
+	return out, nil
 }
 
 // fixesRE matches a PR body that closes issue n ("Fixes #n", as a fix's
@@ -645,6 +690,29 @@ func applyOne(ctx context.Context, gh GitHub, opts Options, p *Pass, a Action) e
 			return err
 		}
 		return gh.SetIssueState(ctx, a.Issue, "closed", "not_planned")
+	case ActAskAssessment, ActRecordGrade:
+		// The comment first: the scanner reads the request when it sees
+		// the label.
+		if a.Body != "" {
+			var err error
+			if a.CommentID > 0 {
+				err = gh.EditComment(ctx, a.CommentID, a.Body)
+			} else {
+				err = gh.AddComment(ctx, a.Issue, a.Body)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		for _, l := range a.Unlabel {
+			if err := gh.RemoveLabel(ctx, a.Issue, l); err != nil && !github.IsNotFound(err) {
+				return err
+			}
+		}
+		if len(a.Labels) > 0 {
+			return addLabels(ctx, gh, p, a.Issue, a.Labels)
+		}
+		return nil
 	case ActMarkGroupPRReady:
 		if opts.MarkReadyAs != nil && a.As != "" {
 			return opts.MarkReadyAs(ctx, a.Issue, a.As)
@@ -706,6 +774,13 @@ func describe(a Action, dryRun bool) string {
 		return fmt.Sprintf("%sclose #%d as a duplicate of #%d (step %s)", would, a.Issue, a.Of, a.Step)
 	case ActAddChildLabels:
 		return fmt.Sprintf("%slabel #%d (step %s) %s", would, a.Issue, a.Step, strings.Join(a.Labels, ", "))
+	case ActAskAssessment:
+		if a.Body == "" {
+			return fmt.Sprintf("%sask again for step %s's assessment on #%d (its last run gave no grade)", would, a.Step, a.Issue)
+		}
+		return fmt.Sprintf("%sask for step %s's assessment on #%d", would, a.Step, a.Issue)
+	case ActRecordGrade:
+		return fmt.Sprintf("%srecord step %s's grade %s on #%d", would, a.Step, a.Grade, a.Issue)
 	case ActMarkGroupPRReady:
 		as := ""
 		if a.As != "" {
