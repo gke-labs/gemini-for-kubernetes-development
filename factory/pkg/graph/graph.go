@@ -479,6 +479,34 @@ func prCycle(prs []PR) string {
 	return ""
 }
 
+// withMarkerEnds is a v1alpha2 graph with its started PRs ending where its
+// children's markers say (design/issue-graph-v1alpha2.md §6): a step whose
+// child was made as one a later step goes on from (marker group first or
+// next, not last) may be continued; any other step with a child - made
+// ungrouped, or as its PR's last - ends its PR, so the step after it waits
+// for that PR to merge and opens a new one, never pushing into a PR
+// already handed to people. Steps with no child follow the file. The spec
+// itself is not changed.
+func (s *Spec) withMarkerEnds(canonical map[string]Child) *Spec {
+	var out *Spec
+	for i, st := range s.Steps {
+		c, ok := canonical[st.ID]
+		if !ok || c.Number == 0 || st.GroupGate || (c.Group != "" && !c.Last) {
+			continue
+		}
+		if out == nil {
+			cp := *s
+			cp.Steps = slices.Clone(s.Steps)
+			out = &cp
+		}
+		out.Steps[i].GroupGate = true
+	}
+	if out == nil {
+		return s
+	}
+	return out
+}
+
 // RequiresLabelsAfter is whether a step after the step of id requires
 // labels (Step.Requires): the PR carrying id's work is then read for them,
 // even once id's child has closed.

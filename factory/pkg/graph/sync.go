@@ -390,6 +390,8 @@ func observeChildren(ctx context.Context, gh GitHub, opts Options, o *Observed) 
 			Linked:     slices.Contains(linked, n),
 			Labels:     ref.Labels,
 			Assignees:  ref.Assignees,
+			Group:      m.Group,
+			Last:       m.Last,
 		}
 		isBot := func(login string) bool {
 			return slices.ContainsFunc(opts.Pool, func(b string) bool { return strings.EqualFold(b, login) })
@@ -414,7 +416,13 @@ func observeChildren(ctx context.Context, gh GitHub, opts Options, o *Observed) 
 					c.OpenPRs = append(c.OpenPRs, PRRef{Number: r.Number, Labels: r.Labels})
 				}
 			}
-			if o.Grouped && o.Spec != nil && o.Spec.GroupNext(m.Step) != "" && c.MergedBotPR == 0 {
+			// The PR of a step another continues; in a v1alpha2 graph, also
+			// that of a step made to be continued that the file may now end
+			// its PR at (Spec.withMarkerEnds), for the reconciler to hand
+			// over once its push is ready.
+			continued := o.Grouped && o.Spec != nil && o.Spec.GroupNext(m.Step) != ""
+			regrouped := o.Spec != nil && o.Spec.HasPRs() && m.Group != "" && !m.Last
+			if (continued || regrouped) && c.MergedBotPR == 0 {
 				if c.GroupPR, err = groupPR(ctx, gh, opts, n, refs); err != nil {
 					return err
 				}
@@ -688,6 +696,9 @@ func describe(a Action, dryRun bool) string {
 		as := ""
 		if a.As != "" {
 			as = ", as " + a.As
+		}
+		if a.Regrouped {
+			return fmt.Sprintf("%smark #%d ready for review (the graph now ends the PR at step %s, which has pushed%s)", would, a.Issue, a.Step, as)
 		}
 		return fmt.Sprintf("%smark #%d ready for review (its group's last step, %s, closed without a push of its own%s)", would, a.Issue, a.Step, as)
 	case ActRemoveChildLabels:
