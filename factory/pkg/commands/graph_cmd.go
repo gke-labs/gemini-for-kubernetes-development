@@ -199,6 +199,9 @@ func describeGraph(out io.Writer, s *graph.Spec) {
 		if len(st.Checkpoint) > 0 {
 			extra = "  checkpoint " + strings.Join(st.Checkpoint, "+")
 		}
+		if pr := s.PROf(id); pr != "" {
+			extra += "  pr " + pr
+		}
 		fmt.Fprintf(out, "  %-20s after %-24s then %-5s%s  %s\n", id, after, st.ThenOrDefault(), extra, st.Title)
 	}
 	for _, st := range s.Steps {

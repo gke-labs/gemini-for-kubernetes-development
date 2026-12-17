@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -164,7 +165,13 @@ func (s *Start) validate() error {
 // not. A gate that names no step is an error; the finally step opens its
 // own PR anyway, so naming it gates nothing more. The spec itself is not
 // changed.
+//
+// A v1alpha2 graph (Spec.HasPRs) says its PRs itself: grouped or gates in
+// its start block is an error.
 func (s Start) WithGates(spec *Spec) (*Spec, error) {
+	if spec != nil && spec.HasPRs() && (s.Grouped || s.Gates != nil) {
+		return nil, errors.New("grouped and gates are for v1alpha1 graphs: this graph's file defines its pull requests (prs), so take them out of the factory-graph block")
+	}
 	if s.Gates == nil || spec == nil {
 		return spec, nil
 	}
@@ -182,6 +189,15 @@ func (s Start) WithGates(spec *Spec) (*Spec, error) {
 		out.Steps[i].GroupGate = slices.Contains(s.Gates, out.Steps[i].ID)
 	}
 	return &out, nil
+}
+
+// IsGrouped is whether the graph runs grouped: its start block says so
+// (v1alpha1), or its file has a PR of several steps (v1alpha2).
+func (s Start) IsGrouped(spec *Spec) bool {
+	if spec != nil && spec.HasPRs() {
+		return spec.Grouped()
+	}
+	return s.Grouped
 }
 
 // checkDone is whether the block's done steps are all steps of spec.

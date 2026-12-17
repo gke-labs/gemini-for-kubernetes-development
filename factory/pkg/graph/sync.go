@@ -209,11 +209,11 @@ func Observe(ctx context.Context, gh GitHub, opts Options) (*Pass, *githubv39.Is
 	}
 	o.Source = start.SourceName()
 	o.Params = start.Params
-	o.Grouped = start.Grouped
 	o.Spec, p.Version, o.SpecErr = readSteps(ctx, gh, start, comments, opts)
 	if o.SpecErr == nil {
 		o.Spec, o.SpecErr = start.WithGates(o.Spec)
 	}
+	o.Grouped = start.IsGrouped(o.Spec)
 	if o.SpecErr == nil {
 		o.SpecErr = start.checkDone(o.Spec)
 	}
