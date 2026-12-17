@@ -2,12 +2,12 @@ package graph
 
 import (
 	"fmt"
-
-	githubv39 "github.com/google/go-github/v39/github"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	githubv39 "github.com/google/go-github/v39/github"
 
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/graph/graphtest"
 )
