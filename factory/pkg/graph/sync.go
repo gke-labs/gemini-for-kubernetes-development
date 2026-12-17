@@ -331,6 +331,26 @@ func (s *Spec) checkParams(given map[string]string) error {
 	return nil
 }
 
+// labelledBy is who last put label on issue number, from its timeline;
+// "" when it cannot tell.
+func labelledBy(ctx context.Context, gh GitHub, number int, label string) string {
+	events, _, err := gh.ListIssueTimeline(ctx, number)
+	if err != nil {
+		return ""
+	}
+	for i := len(events) - 1; i >= 0; i-- {
+		if e := events[i]; e.GetEvent() == "labeled" && strings.EqualFold(e.GetLabel().GetName(), label) {
+			return e.GetActor().GetLogin()
+		}
+	}
+	return ""
+}
+
+// isPoolBot is whether login is one of the pool's bots (or the watcher).
+func isPoolBot(opts Options, login string) bool {
+	return login != "" && (strings.EqualFold(login, opts.BotLogin) || slices.ContainsFunc(opts.Pool, func(b string) bool { return strings.EqualFold(b, login) }))
+}
+
 // closedBy is who closed a closed issue: a commit (a PR's "Fixes #N"), or a
 // person.
 func closedBy(ctx context.Context, gh GitHub, number int) string {
@@ -447,6 +467,14 @@ func observeChildren(ctx context.Context, gh GitHub, opts Options, o *Observed) 
 			if o.Spec != nil && o.Spec.HasPRs() && c.MergedBotPR == 0 && (assesses(o.Spec, m.Step) || assesses(o.Spec, o.Spec.PRLast(m.Step))) {
 				if c.Assess, err = assessPR(ctx, gh, opts, n, refs); err != nil {
 					return err
+				}
+			}
+			// Its assessment overridden: by whom.
+			if assesses(o.Spec, m.Step) && o.Spec.HasPRs() && containsFold(c.Labels, opts.Trigger+"/"+OverrideLabel) {
+				if who := labelledBy(ctx, gh, n, opts.Trigger+"/"+OverrideLabel); isPoolBot(opts, who) {
+					c.OverrideIgnored = who
+				} else {
+					c.OverrideBy = who
 				}
 			}
 		case !c.NotPlanned && o.Spec != nil && o.Spec.RequiresLabelsAfter(m.Step):

@@ -309,8 +309,11 @@ func renderAssessments(s *Spec, r Result) string {
 			case a.Grade != "":
 				grade = fmt.Sprintf("~~%s~~ at %s (pushed since)", a.Grade, short(a.Head))
 			}
-			if a.Overridden {
-				result = strings.TrimSpace(result + " · overridden")
+			switch {
+			case a.OverrideBy != "":
+				result = strings.TrimSpace(result + " · overridden by @" + a.OverrideBy)
+			case a.OverrideIgnored != "":
+				result = strings.TrimSpace(result + " · override by @" + a.OverrideIgnored + " ignored (a bot)")
 			}
 		} else if ss.State == StepSucceeded {
 			grade = "done"
