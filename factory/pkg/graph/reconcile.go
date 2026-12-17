@@ -166,6 +166,12 @@ type GroupPR struct {
 	Author string
 	// Labels are the PR's labels, for a later step's requires.
 	Labels []string
+	// ActedOn is, for a PR its step handed to people (its child made
+	// ungrouped, or its PR's last), that they have moved it towards
+	// merging: approved, in the merge queue, set to merge on its own, or
+	// labelled <trigger>/auto-merge. The step after it then does not push to it
+	// (Spec.withHandedOverEnds): it waits for the merge and opens a new PR.
+	ActedOn bool
 	// Ready is that the step after may start on it: the PR is as the
 	// watch's ready rule would hand it to people, were it not a draft -
 	// green, mergeable, no trusted feedback waiting, and reviewed at its
@@ -330,11 +336,11 @@ func Reconcile(o Observed) Result {
 	}
 	slices.Sort(r.Orphans)
 	slices.SortFunc(duplicates, func(a, b Action) int { return a.Issue - b.Issue })
-	// A v1alpha2 graph's file may have regrouped steps since its children
-	// were made: where a started PR ends is its children's markers' say.
-	if s.HasPRs() {
-		s = s.withMarkerEnds(canonical)
-	}
+	// A file that groups a step with the one before it after that step's
+	// PR went to people (a graph regrouped, or grouped late): the PR is
+	// continued and made a draft again - unless they have moved it towards
+	// merging, when it ends there.
+	s = s.withHandedOverEnds(canonical)
 
 	// Steps done outside the graph (the start block's done): succeeded,
 	// with no child - unless one exists already, which wins. A PR receipt

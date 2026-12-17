@@ -251,14 +251,21 @@ func TestV1alpha2Regrouped(t *testing.T) {
 	ungrouped := func(c Child) Child { c.Group, c.Last = "", false; return c }
 	first := func(c Child) Child { c.Group, c.Last = GroupFirst, false; return c }
 
-	// An ungrouped parent's step, its PR open and in review, under a file
-	// that groups it with the next: the next does not push into that PR,
-	// it waits for the merge.
+	// An ungrouped parent's step, its PR handed to people, under a file
+	// that groups it with the next: the next continues that PR (its push
+	// makes it a draft again), as a grouped graph always has...
 	r := run(grouped, map[string][]Child{"prepopulate": {ungrouped(inPR(open(101), 500, true))}})
-	if len(r.Actions) != 0 || !strings.HasPrefix(states(r), "prepopulate=Active types=Pending") {
-		t.Errorf("handed-over PR, unmerged: %v %s", kinds(r), states(r))
+	if info, _ := createdInfo(t, r, "types"); info.Group != GroupNext || info.PR != 500 || !info.Last {
+		t.Errorf("handed-over PR, untouched: types %+v", info)
 	}
-	// Merged: types opens a PR of its own (it is its file PR's last step).
+	// ...unless people have moved it towards merging: then the next waits
+	// for the merge, and opens a PR of its own.
+	locked := ungrouped(inPR(open(101), 500, true))
+	locked.GroupPR.ActedOn = true
+	r = run(grouped, map[string][]Child{"prepopulate": {locked}})
+	if len(r.Actions) != 0 || !strings.HasPrefix(states(r), "prepopulate=Active types=Pending") {
+		t.Errorf("handed-over PR, acted on: %v %s", kinds(r), states(r))
+	}
 	r = run(grouped, map[string][]Child{"prepopulate": {ungrouped(closed(101))}})
 	if info, body := createdInfo(t, r, "types"); info.Group != "" || strings.Contains(body, "## Pull request") {
 		t.Errorf("types after a handed-over PR merged: %+v\n%s", info, body)
@@ -306,5 +313,51 @@ func TestSyncV1alpha2SplitHandsThePROver(t *testing.T) {
 	sync(t, f, opts)
 	if len(f.Readied) != 1 || f.Readied[0] != 500 || childOf(f, 100, "types") != 0 {
 		t.Errorf("readied %v, types #%d", f.Readied, childOf(f, 100, "types"))
+	}
+}
+
+// The pass asks what people did with a handed-over PR before a step goes
+// on in it: approved, queued, set to merge or labelled auto-merge, it is
+// not continued; a draft or one untouched is. v1alpha1 and v1alpha2 alike.
+func TestSyncHandedOverPRActedOn(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		set       func(*graphtest.Issue)
+		continued bool
+	}{
+		{"untouched", func(*graphtest.Issue) {}, true},
+		{"approved", func(p *graphtest.Issue) { p.Approved = true }, false},
+		{"in the merge queue", func(p *graphtest.Issue) { p.InMergeQueue = true }, false},
+		{"set to merge", func(p *graphtest.Issue) { p.AutoMerge = true }, false},
+		{"labelled auto-merge", func(p *graphtest.Issue) { p.Labels = []string{"overseer/auto-merge"} }, false},
+		{"a draft with auto-merge", func(p *graphtest.Issue) { p.Draft, p.Labels = true, []string{"overseer/auto-merge"} }, true},
+	} {
+		for _, format := range []struct{ name, file, block string }{
+			{"v1alpha2", prsGraph, "```factory-graph\ngraph: gf\n```\n"},
+			{"v1alpha1", groupedGraph, "```factory-graph\ngraph: gf\ngrouped: true\n```\n"},
+		} {
+			f := graphtest.New()
+			f.Files[".agents/graphs/gf.yaml"] = format.file
+			// prepopulate made ungrouped (before the graph was grouped), its
+			// PR handed to people.
+			f.Issues[201] = &graphtest.Issue{Title: "P", Body: "p\n\n" + ChildInfo{Parent: 100, Source: "gf", Step: "prepopulate", Depth: 1}.Marker(), Author: "watcher", Open: true}
+			f.Issues[100] = &graphtest.Issue{Title: "Onboard X", Body: format.block, Author: "alice", Assoc: "MEMBER", Open: true, SubIssues: []int{201}}
+			pr := &graphtest.Issue{Title: "Prepopulate X", Body: "Fixes #201", Author: "lovelace-coder-bot", Open: true, IsPR: true, Head: "abc123", Checks: []string{"success"}}
+			tc.set(pr)
+			f.Issues[500] = pr
+			f.Issues[201].Refs = []int{500}
+			sync(t, f, Options{Issue: 100, Trigger: "overseer", BotLogin: "watcher", Pool: []string{"lovelace-coder-bot", "watcher"}})
+			types := childOf(f, 100, "types")
+			if continued := types != 0; continued != tc.continued {
+				t.Errorf("%s, %s: types started %v, want %v", format.name, tc.name, continued, tc.continued)
+				continue
+			}
+			if types == 0 {
+				continue
+			}
+			if m, _ := ParseChildMarker(f.Issues[types].Body); m.Group != GroupNext || m.PR != 500 {
+				t.Errorf("%s, %s: types' marker %+v", format.name, tc.name, m)
+			}
+		}
 	}
 }

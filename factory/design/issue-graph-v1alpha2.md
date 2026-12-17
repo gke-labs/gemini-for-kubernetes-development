@@ -211,9 +211,9 @@ State is recorded per **step id** (parent state `children: {step: issue}`, child
 | Open, no `group` or `group=first` | Marker | Keeps its own PR. |
 | None yet | File | Opened by the new file's PRs (§4.3), with a marker computed from them. |
 
-And one boundary rule: **an existing child's marker decides where its PR ends.** A step continues the PR before it only if that earlier child was created as part of a PR with steps after it (`group=first|next`, not `last`). Otherwise its PR is handed over: the next step waits for it to merge and opens a new PR. So:
+And one boundary rule: **a PR handed to people is continued only if they haven't moved it towards merging.** A step whose child was made ungrouped, or as its PR's last, has handed its PR over. If the file now groups the next step with it, the next step continues that PR and its push makes it a draft again (as v1alpha1 §4.9 does) - unless the PR is approved, in the merge queue, set to auto-merge, or labelled `<trigger>/auto-merge`. Then its PR ends there: the next step waits for the merge and opens a new PR, so no commits land under an approval and no step's PR merges mid-step. This applies to v1alpha1 graphs too. So:
 
-- **An ungrouped parent moving to a file that groups:** remaining steps don't push into a PR that is open or in review; once it merges, they share a new one. (This differs from v1alpha1 §4.9 "grouping a graph already running", which continues a `ready-for-human` PR and re-drafts it; that path stays for v1alpha1 files only.)
+- **An ungrouped parent moving to a file that groups:** the remaining steps continue the open PR and re-draft it, unless people have acted on it (above); then they wait for the merge and share a new one.
 - **A file that splits an open PR:** the PR ends at its last created step; when that step's push is ready, the reconciler hands the PR over (marks it ready, as a last step would). The rest start after the merge.
 - **A file that joins two PRs, the first already merged:** nothing to join; the second opens its own.
 

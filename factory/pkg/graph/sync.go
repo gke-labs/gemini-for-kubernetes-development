@@ -41,6 +41,10 @@ type GitHub interface {
 	GetPullRequest(ctx context.Context, number int) (*githubv39.PullRequest, error)
 	ListCheckRuns(ctx context.Context, ref string) ([]*githubv39.CheckRun, error)
 	ListStatuses(ctx context.Context, ref string) ([]*githubv39.RepoStatus, error)
+	// PullRequestHandover is what people have done with a PR handed to
+	// them, for the step after it: one approved, queued or set to merge is
+	// not continued (GroupPR.ActedOn).
+	PullRequestHandover(ctx context.Context, number int) (github.PRHandover, error)
 }
 
 var _ GitHub = (*github.Client)(nil)
@@ -425,6 +429,16 @@ func observeChildren(ctx context.Context, gh GitHub, opts Options, o *Observed) 
 			if (continued || regrouped) && c.MergedBotPR == 0 {
 				if c.GroupPR, err = groupPR(ctx, gh, opts, n, refs); err != nil {
 					return err
+				}
+				// A child not made to be continued (ungrouped, or its PR's
+				// last) has handed its PR to people: the step after it goes
+				// on in it only if they have not moved it towards merging.
+				if continued && c.GroupPR != nil && (m.Group == "" || m.Last) {
+					h, err := gh.PullRequestHandover(ctx, c.GroupPR.Number)
+					if err != nil {
+						return err
+					}
+					c.GroupPR.ActedOn = h.ActedOn() || (!h.Draft && containsFold(c.GroupPR.Labels, opts.Trigger+"/auto-merge"))
 				}
 			}
 		case !c.NotPlanned && o.Spec != nil && o.Spec.RequiresLabelsAfter(m.Step):

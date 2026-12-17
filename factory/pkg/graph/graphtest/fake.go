@@ -34,6 +34,8 @@ type Issue struct {
 	Checks []string
 	// Draft is a PR that is a draft.
 	Draft bool
+	// Approved, InMergeQueue and AutoMerge are a PR's PRHandover.
+	Approved, InMergeQueue, AutoMerge bool
 }
 
 // Fake is an in-memory repository: GitHub as a pass sees it.
@@ -307,3 +309,11 @@ func (f *Fake) SetIssueState(_ context.Context, n int, state, reason string) err
 
 // CloseChild closes an issue as a person or a merged PR would.
 func (f *Fake) CloseChild(n int, reason string) { f.Issues[n].Open, f.Issues[n].Reason = false, reason }
+
+func (f *Fake) PullRequestHandover(_ context.Context, n int) (github.PRHandover, error) {
+	is, err := f.issue(n)
+	if err != nil || !is.IsPR {
+		return github.PRHandover{}, fmt.Errorf("no PR #%d", n)
+	}
+	return github.PRHandover{Draft: is.Draft, Approved: is.Approved, InMergeQueue: is.InMergeQueue, AutoMerge: is.AutoMerge}, nil
+}

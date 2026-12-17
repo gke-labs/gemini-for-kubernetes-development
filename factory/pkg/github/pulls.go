@@ -186,3 +186,73 @@ func (c *Client) MarkPullRequestReady(ctx context.Context, number int) error {
 	}
 	return nil
 }
+
+// PRHandover is what people have done with a pull request handed to them:
+// whether it is a draft, approved (its review decision, or any latest
+// review approving), in the merge queue, or set to merge on its own.
+type PRHandover struct {
+	Draft        bool
+	Approved     bool
+	InMergeQueue bool
+	AutoMerge    bool
+}
+
+// ActedOn is whether people have moved a PR handed to them towards merging:
+// a draft never is (not handed over); otherwise approved, queued, or set to
+// merge on its own.
+func (h PRHandover) ActedOn() bool {
+	return !h.Draft && (h.Approved || h.InMergeQueue || h.AutoMerge)
+}
+
+// PullRequestHandover reads a pull request's PRHandover in one GraphQL query.
+func (c *Client) PullRequestHandover(ctx context.Context, number int) (PRHandover, error) {
+	if !c.Ready() {
+		return PRHandover{}, errNoClient
+	}
+	req, err := c.gh.NewRequest("POST", "graphql", map[string]any{
+		"query": `query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$n){
+  isDraft reviewDecision mergeQueueEntry{state} autoMergeRequest{enabledAt}
+  latestOpinionatedReviews(first:50){nodes{state}}}}}`,
+		"variables": map[string]any{"owner": c.owner, "repo": c.repo, "n": number},
+	})
+	if err != nil {
+		return PRHandover{}, err
+	}
+	var resp struct {
+		Data struct {
+			Repository struct {
+				PullRequest *struct {
+					IsDraft          bool                        `json:"isDraft"`
+					ReviewDecision   string                      `json:"reviewDecision"`
+					MergeQueueEntry  *struct{ State string }     `json:"mergeQueueEntry"`
+					AutoMergeRequest *struct{ EnabledAt string } `json:"autoMergeRequest"`
+					Reviews          struct {
+						Nodes []struct {
+							State string `json:"state"`
+						} `json:"nodes"`
+					} `json:"latestOpinionatedReviews"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if _, err := c.gh.Do(ctx, req, &resp); err != nil {
+		return PRHandover{}, fmt.Errorf("reading #%d's reviews and merge state: %w", number, err)
+	}
+	if len(resp.Errors) > 0 {
+		return PRHandover{}, fmt.Errorf("reading #%d's reviews and merge state: %s", number, resp.Errors[0].Message)
+	}
+	pr := resp.Data.Repository.PullRequest
+	if pr == nil {
+		return PRHandover{}, fmt.Errorf("reading #%d's reviews and merge state: no such pull request", number)
+	}
+	h := PRHandover{Draft: pr.IsDraft, Approved: pr.ReviewDecision == "APPROVED", InMergeQueue: pr.MergeQueueEntry != nil, AutoMerge: pr.AutoMergeRequest != nil}
+	for _, r := range pr.Reviews.Nodes {
+		if r.State == "APPROVED" {
+			h.Approved = true
+		}
+	}
+	return h, nil
+}

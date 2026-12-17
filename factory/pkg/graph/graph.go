@@ -479,19 +479,18 @@ func prCycle(prs []PR) string {
 	return ""
 }
 
-// withMarkerEnds is a v1alpha2 graph with its started PRs ending where its
-// children's markers say (design/issue-graph-v1alpha2.md §6): a step whose
-// child was made as one a later step goes on from (marker group first or
-// next, not last) may be continued; any other step with a child - made
-// ungrouped, or as its PR's last - ends its PR, so the step after it waits
-// for that PR to merge and opens a new one, never pushing into a PR
-// already handed to people. Steps with no child follow the file. The spec
-// itself is not changed.
-func (s *Spec) withMarkerEnds(canonical map[string]Child) *Spec {
+// withHandedOverEnds is the spec with a group gate at every step whose
+// child handed its PR to people who have since moved it towards merging
+// (GroupPR.ActedOn: approved, queued, set to merge): the step after it
+// waits for the merge and opens a new PR, rather than push commits under a
+// PR on its way in (or have it merge mid-step). Any other handed-over PR
+// is continued and made a draft again, as a grouped graph always has. The
+// spec itself is not changed.
+func (s *Spec) withHandedOverEnds(canonical map[string]Child) *Spec {
 	var out *Spec
 	for i, st := range s.Steps {
 		c, ok := canonical[st.ID]
-		if !ok || c.Number == 0 || st.GroupGate || (c.Group != "" && !c.Last) {
+		if !ok || st.GroupGate || c.GroupPR == nil || !c.GroupPR.ActedOn {
 			continue
 		}
 		if out == nil {
