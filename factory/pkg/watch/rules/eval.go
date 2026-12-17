@@ -54,9 +54,14 @@ type Item struct {
 	QuestionsOpen bool `json:",omitempty"`
 
 	// PRs.
-	Head      string
-	Draft     bool
-	Mergeable *bool // nil: GitHub has not computed it
+	// GraphAssessRecipe is the recipe an issue graph's reconciler asked to
+	// assess the PR with at its head ({{graph-assess-recipe}}): its keyed
+	// comment's, the watcher's own; "" for none, or a request for an
+	// earlier head.
+	GraphAssessRecipe string `json:",omitempty"`
+	Head              string
+	Draft             bool
+	Mergeable         *bool // nil: GitHub has not computed it
 	// Checks is failing, pending or green.
 	Checks string
 	// NewTrustedFeedback is a trusted human's feedback the overseer has not

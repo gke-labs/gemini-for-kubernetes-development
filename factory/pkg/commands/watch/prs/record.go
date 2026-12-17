@@ -195,6 +195,20 @@ func (s *Scanner) engineOutcome(rule string) string {
 	return ""
 }
 
+// decidedRecipe is the recipe the engine decided rule's run with: its
+// run.recipe, placeholders filled in ({{graph-assess-recipe}}).
+func (s *Scanner) decidedRecipe(rule string) string {
+	for _, d := range s.engineCare {
+		if d.Rule == rule && d.Recipe != "" {
+			return d.Recipe
+		}
+	}
+	if r := s.rules.Set().Named(rule); r != nil {
+		return r.Run.Recipe
+	}
+	return ""
+}
+
 // engineCareRule is the rule the engine decided that takes the PR and
 // runs a recipe (a pr-care rule, factory's or a repository's), "" when it
 // decided none: its run is a task, its give-up its writes. A rule of

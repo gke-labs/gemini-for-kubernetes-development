@@ -261,7 +261,7 @@ A rule runs a recipe or makes GitHub writes, not both.
 
 | field | meaning |
 |---|---|
-| `recipe` | a built-in recipe (`fix`, `workflow`, `agent`, `care-comments`, `care-rebase`, `care-ci`, `review`, ...) |
+| `recipe` | a built-in recipe (`fix`, `workflow`, `agent`, `care-comments`, `care-rebase`, `care-ci`, `review`, ...), a repository's own (`.agents/recipes`), or, on a PR rule, `{{graph-assess-recipe}}` |
 | `apply` | the action its task output is applied with when the run ends (`open-pr`, `post-replies`, `submit-review`); none leaves the output for a person |
 | `inputs` | the recipe's inputs, by name; values may use `{{trigger}}`, on issues `{{pr-labels}}`, and on PRs `{{review-instructions}}` |
 | `acknowledge` | PRs: `feedback` marks the feedback the task answers as seen (👀) when it starts, and resolved (👍) or failed (😕) when it ends (the prebaked comments) |
@@ -360,6 +360,7 @@ engine does not fill in there is an error when the rule loads.
 | `{{pr-labels}}` | issue recipe inputs | the trigger, the configuration's additional labels and the issue's labels (what `--pr-labels` resolves) |
 | `{{review-instructions}}` | PR recipe inputs, whole | the review instructions in the PR's body, else in the issues it closes (a `Review instructions` heading), given to the recipe as its `--instruction` flags; the prebaked review asks for them |
 | `{{pr-inactivity-timeout}}` | a duration | the overseer's `prInactivityTimeout` |
+| `{{graph-assess-recipe}}` | a PR rule's `run.recipe`, whole | the recipe an issue graph asked to assess the PR with at its head: the request in the watcher's own `graph-assess` keyed comment on the PR ([issue graphs v1alpha2](../design/issue-graph-v1alpha2.md) §5.2); none asked, the rule holds. The prebaked `graph-assess` runs it |
 | `{{workflow-cooldown}}` | a duration | the cooldown the workflow definition declares (10m when it sets none); as a success cooldown, plus up to a fifth more, by item and last run, so a batch of workflows does not step again as one |
 
 ---
@@ -770,7 +771,9 @@ the suite CI runs.
 | `plan-answered` | issue | a planned issue whose plan's questions are all ticked: `needs-human` off, `<trigger>/plan` on, so the plan is written with the answers |
 | `inherit-labels` | pr | copies the closing issues' labels onto the PR, ahead of the rules that take it |
 | `inactive` | pr | (no timeout by default, so it never holds) pauses a PR nobody looked at |
-| `comments` ... `ready-unreview` | pr | PR care, in [order](#order) |
+| `comments` ... `review` | pr | PR care, in [order](#order) |
+| `graph-assess` | pr | `<trigger>/graph-assess`, which a v1alpha2 issue graph puts on a step's PR with a keyed comment naming the recipe and head: runs that recipe (`{{graph-assess-recipe}}`) on a green PR with nothing waiting, drafts included, applying its comment and label; the grade labels come off as it starts, the trigger label when it ends |
+| `ready`, `ready-unreview` | pr | PR care, in [order](#order) |
 
 Each file starts with a `# Mirrors` comment naming the code of today's watch
 it describes; the plan flow's, born rules, say what they do.

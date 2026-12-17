@@ -134,6 +134,13 @@ func explainRule(r *Rule, it Item, env Env, st Step) Step {
 	d := Decision{Rule: r.Name, Kind: it.Kind, Number: it.Number, Outcome: OutcomeRun}
 	if r.Run.Recipe != "" {
 		d.Recipe, d.Apply, d.Phase = r.Run.Recipe, string(r.Run.Apply), r.Policy.Phase
+		if d.Recipe == GraphAssessRecipe {
+			if it.GraphAssessRecipe == "" {
+				st.Held = "no graph assessment asked for at the head"
+				return st
+			}
+			d.Recipe = it.GraphAssessRecipe
+		}
 		d.Hooks = Hooks(r, it, env)
 		if len(r.Run.Inputs) > 0 {
 			d.Inputs = map[string]string{}

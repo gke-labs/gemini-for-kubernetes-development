@@ -652,6 +652,12 @@ var (
 // task answers.
 const AcknowledgeFeedback = "feedback"
 
+// GraphAssessRecipe is run.recipe's one placeholder (pull request rules
+// only): the recipe an issue graph's reconciler asked to assess the PR
+// with, at its head (Item.GraphAssessRecipe; design/issue-graph-v1alpha2.md
+// §5.2). With none asked, the rule holds.
+const GraphAssessRecipe = "{{graph-assess-recipe}}"
+
 // ReviewInstructions is the input placeholder for the review instructions
 // the pull request and the issues it closes carry: the scanner, which has
 // read them, gives them to the recipe as its --instruction flags.
@@ -787,6 +793,10 @@ func (r *Rule) Validate() error {
 		return fail("run is a recipe or GitHub writes, not both")
 	case r.Run.Recipe == "" && !r.Run.writes():
 		return fail("run needs a recipe or a GitHub write (label, unlabel, comment, assign, unassign, stop)")
+	case r.Run.Recipe == GraphAssessRecipe:
+		if r.On != OnPR {
+			return fail("run.recipe %s is a pull request rule's: the recipe a graph asked to assess a PR with", GraphAssessRecipe)
+		}
 	case r.Run.Recipe != "" && r.Source == SourceRepo:
 		// A repository's rule may name the repository's own recipe
 		// (.agents/recipes), which factory resolves when the task runs;

@@ -1,0 +1,38 @@
+# Runs the assessment an issue graph's reconciler asked for
+# (design/issue-graph-v1alpha2.md §5.2): a v1alpha2 graph step's assess.
+# The reconciler writes a keyed comment on the step's PR naming the step,
+# the recipe and the head, and labels the PR <trigger>/graph-assess; this
+# rule runs that recipe ({{graph-assess-recipe}}, which the scanner reads
+# from the watcher's own comment, for the PR's head) and applies its
+# comment and label, as a repository's assess rules do. The trigger label
+# comes off when the task ends, either way: the reconciler records the
+# grade (the label this run put on), or asks again after a failure, paced
+# by the cooldown and the give-up. A red PR, or one with feedback waiting,
+# is never assessed; a draft is (a mid-PR step's assessment runs on one).
+name: graph-assess
+description: Assess a graph step's push, as the graph asked
+on: pr
+order: 44
+when:
+  author: pool
+  labels: {all: ["{{trigger}}/graph-assess"]}
+  checks: green
+  feedback: none
+run:
+  recipe: "{{graph-assess-recipe}}"
+  apply: [comment, label]
+  on-start:
+    # The grade this run gives is the only one on the PR when it ends.
+    unlabel: ["{{trigger}}/assessment/good", "{{trigger}}/assessment/fair", "{{trigger}}/assessment/poor"]
+  on-end:
+    unlabel: ["{{trigger}}/graph-assess"]
+policy:
+  dedupe: head
+  cooldown:
+    failure: 30m
+    reset-on: [head]
+  give-up:
+    attempts: 3
+    since: [head, pause]
+    failed: true
+    comment: Pausing after 3 failed graph assessments at this head. The assessment could not run (see its task logs); fix what it trips on, then take the stop label off.
