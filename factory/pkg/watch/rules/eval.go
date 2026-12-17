@@ -59,6 +59,9 @@ type Item struct {
 	// comment's, the watcher's own; "" for none, or a request for an
 	// earlier head.
 	GraphAssessRecipe string `json:",omitempty"`
+	// GraphAssessInputs are that request's inputs (the step's
+	// assess.inputs), given to the recipe over the rule's run.inputs.
+	GraphAssessInputs map[string]string `json:",omitempty"`
 	Head              string
 	Draft             bool
 	Mergeable         *bool // nil: GitHub has not computed it

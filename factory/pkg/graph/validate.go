@@ -169,6 +169,9 @@ func (st Step) validateFields(plan bool) error {
 		case a.OnFail != "" && a.OnFail != OnFailNeedsHuman:
 			return fmt.Errorf("assess.on-fail %q is not %s", a.OnFail, OnFailNeedsHuman)
 		}
+		if err := validateInputs(a.Inputs); err != nil {
+			return fmt.Errorf("assess.inputs: %w", err)
+		}
 		for i, g := range a.Pass {
 			if !slices.Contains(Grades, g) {
 				return fmt.Errorf("assess.pass: %q is not one of %s", g, strings.Join(Grades, ", "))

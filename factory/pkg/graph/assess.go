@@ -1,6 +1,8 @@
 package graph
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -15,11 +17,13 @@ import (
 const AssessKey = "graph-assess"
 
 // AssessRequest is the reconciler's ask: assess the PR's push for step
-// Step with recipe Recipe, at head Head.
+// Step with recipe Recipe, at head Head, given the step's Inputs
+// (Assess.Inputs).
 type AssessRequest struct {
 	Step   string
 	Recipe string
 	Head   string
+	Inputs map[string]string
 }
 
 var (
@@ -32,8 +36,17 @@ var (
 )
 
 // Marker is the request as the keyed comment carries it.
+//
+// Inputs travel as base64 of their JSON: values hold commas, slashes and
+// spaces, and base64's alphabet has neither a space nor a '>' to end the
+// comment early.
 func (a AssessRequest) Marker() string {
-	return fmt.Sprintf("<!-- factory:graph-assess step=%s recipe=%s head=%s -->", a.Step, a.Recipe, a.Head)
+	inputs := ""
+	if len(a.Inputs) > 0 {
+		data, _ := json.Marshal(a.Inputs) // a map's keys sort: the marker is stable
+		inputs = " inputs=" + base64.RawStdEncoding.EncodeToString(data)
+	}
+	return fmt.Sprintf("<!-- factory:graph-assess step=%s recipe=%s head=%s%s -->", a.Step, a.Recipe, a.Head, inputs)
 }
 
 // ParseAssessRequest reads the request in a comment's body: false when it
@@ -53,6 +66,11 @@ func ParseAssessRequest(body string) (AssessRequest, bool) {
 			a.Recipe = v
 		case "head":
 			a.Head = v
+		case "inputs":
+			data, err := base64.RawStdEncoding.DecodeString(v)
+			if err != nil || json.Unmarshal(data, &a.Inputs) != nil || validateInputs(a.Inputs) != nil {
+				return AssessRequest{}, false
+			}
 		}
 	}
 	if !stepIDRE.MatchString(a.Step) || !recipeRE.MatchString(a.Recipe) || !shaRE.MatchString(a.Head) {
@@ -61,14 +79,44 @@ func ParseAssessRequest(body string) (AssessRequest, bool) {
 	return a, true
 }
 
+// inputNameRE is a recipe input's name, as a recipe's inputs: declares it.
+var inputNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
+
+// maxInputs bounds an assessment's inputs, all values together: they ride
+// in a comment marker.
+const maxInputs = 4096
+
+// validateInputs checks an assessment's inputs: names a recipe could
+// declare, values within maxInputs together.
+func validateInputs(in map[string]string) error {
+	size := 0
+	for k, v := range in {
+		if !inputNameRE.MatchString(k) {
+			return fmt.Errorf("%q is not an input name", k)
+		}
+		size += len(k) + len(v)
+	}
+	if size > maxInputs {
+		return fmt.Errorf("%d bytes, more than %d", size, maxInputs)
+	}
+	return nil
+}
+
 // IsAssessComment is whether a comment is a graph-assess keyed comment.
 func IsAssessComment(body string) bool { return assessKeyRE.MatchString(body) }
 
-// AssessRecipe is the recipe a graph asked to assess a PR with at head:
-// the request in the latest graph-assess keyed comment by watcher (the
-// reconciler writes as the watcher; anyone else's comment names nothing
-// the runner will run), when its head is the PR's. "" for none.
+// AssessRecipe is the recipe a graph asked to assess a PR with at head
+// (AssessAsked); "" for none.
 func AssessRecipe(comments []*githubv39.IssueComment, watcher, head string) string {
+	a, _ := AssessAsked(comments, watcher, head)
+	return a.Recipe
+}
+
+// AssessAsked is what a graph asked to assess a PR with at head: the
+// request in the latest graph-assess keyed comment by watcher (the
+// reconciler writes as the watcher; anyone else's comment names nothing
+// the runner will run), when its head is the PR's. false for none.
+func AssessAsked(comments []*githubv39.IssueComment, watcher, head string) (AssessRequest, bool) {
 	for i := len(comments) - 1; i >= 0; i-- {
 		c := comments[i]
 		if !strings.EqualFold(c.GetUser().GetLogin(), watcher) || !IsAssessComment(c.GetBody()) {
@@ -76,11 +124,11 @@ func AssessRecipe(comments []*githubv39.IssueComment, watcher, head string) stri
 		}
 		a, ok := ParseAssessRequest(c.GetBody())
 		if !ok || head == "" || !strings.HasPrefix(head, a.Head) {
-			return ""
+			return AssessRequest{}, false
 		}
-		return a.Recipe
+		return a, true
 	}
-	return ""
+	return AssessRequest{}, false
 }
 
 // Grade is a step's assessment at a head, as the keyed comment records it.

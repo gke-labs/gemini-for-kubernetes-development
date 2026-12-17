@@ -42,6 +42,20 @@ func TestDecideGraphAssess(t *testing.T) {
 	if got := strings.Join(d.Hooks.OnEnd.Unlabel, ","); got != "overseer/graph-assess" {
 		t.Errorf("on-end unlabels %q", got)
 	}
+	if len(d.Inputs) != 0 {
+		t.Errorf("no inputs asked, got %v", d.Inputs)
+	}
+	// The step's inputs reach the recipe; an earlier grade's needs-human
+	// comes off with the grade.
+	d = find(asked(func(it *Item) {
+		it.GraphAssessInputs = map[string]string{"mode": "tf-field", "code_paths": "apis/,go.mod"}
+		it.Labels = append(it.Labels, "overseer/needs-human")
+	}))
+	if d == nil || d.Inputs["mode"] != "tf-field" || d.Inputs["code_paths"] != "apis/,go.mod" || len(d.Inputs) != 2 {
+		t.Errorf("inputs: %+v", d)
+	} else if got := strings.Join(d.Hooks.OnStart.Unlabel, ","); got != "overseer/assessment/good,overseer/needs-human" {
+		t.Errorf("on-start unlabels %q, want the grade and needs-human", got)
+	}
 	for name, it := range map[string]Item{
 		"nothing asked at the head": asked(func(it *Item) { it.GraphAssessRecipe = "" }),
 		"checks failing":            asked(func(it *Item) { it.Checks = "failing" }),

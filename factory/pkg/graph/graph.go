@@ -173,9 +173,12 @@ type Step struct {
 // fair or poor, as an <trigger>/assessment/<grade> label), the grades
 // that let the next step in its PR start, and what a failing grade does.
 type Assess struct {
-	Recipe string   `yaml:"recipe"`
-	Pass   []string `yaml:"pass,omitempty"`
-	OnFail string   `yaml:"on-fail,omitempty"`
+	Recipe string `yaml:"recipe"`
+	// Inputs are the recipe's inputs, as a rule's run.inputs: the same
+	// recipe grades different steps (assess-controller in tf-field mode).
+	Inputs map[string]string `yaml:"inputs,omitempty"`
+	Pass   []string          `yaml:"pass,omitempty"`
+	OnFail string            `yaml:"on-fail,omitempty"`
 }
 
 // The grades an assessment gives (Assess), and what a failing one does

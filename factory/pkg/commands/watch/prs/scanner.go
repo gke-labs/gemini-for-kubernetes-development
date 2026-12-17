@@ -603,7 +603,9 @@ func (s *Scanner) evaluate(ctx context.Context, prIssue *githubv39.Issue) {
 	// The assessment an issue graph asked for at the head, from the
 	// watcher's own keyed comment ({{graph-assess-recipe}}).
 	s.rec.Fill(func(it *rules.Item) {
-		it.GraphAssessRecipe = graph.AssessRecipe(history.comments, s.cfg.GitHubLogin, headSHA)
+		if a, ok := graph.AssessAsked(history.comments, s.cfg.GitHubLogin, headSHA); ok {
+			it.GraphAssessRecipe, it.GraphAssessInputs = a.Recipe, a.Inputs
+		}
 	})
 	s.read(rules.FactHistory)
 

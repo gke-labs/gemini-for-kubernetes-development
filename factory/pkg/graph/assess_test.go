@@ -1,6 +1,9 @@
 package graph
 
 import (
+	"encoding/base64"
+	"reflect"
+	"strings"
 	"testing"
 
 	githubv39 "github.com/google/go-github/v39/github"
@@ -9,7 +12,7 @@ import (
 func TestAssessRequestRoundTrip(t *testing.T) {
 	a := AssessRequest{Step: "mockgcp", Recipe: "assess-brownfield-mockgcp", Head: "4c0d2ded"}
 	got, ok := ParseAssessRequest("Assessing.\n\n" + a.Marker())
-	if !ok || got != a {
+	if !ok || !reflect.DeepEqual(got, a) {
 		t.Errorf("ParseAssessRequest(Marker()) = %+v, %v", got, ok)
 	}
 	for name, body := range map[string]string{
@@ -49,5 +52,33 @@ func TestAssessRecipe(t *testing.T) {
 		if got := AssessRecipe(tc.comments, "watcher", head); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// A request's inputs travel base64'd in the marker and come back whole.
+func TestAssessRequestInputs(t *testing.T) {
+	in := map[string]string{"mode": "tf-field", "code_paths": "apis/,pkg/controller/direct/,go.mod", "skill": ".gemini/skills/assess-tf-field/SKILL.md"}
+	a := AssessRequest{Step: "verify-direct", Recipe: "assess-controller", Head: "1111111111111111111111111111111111111111", Inputs: in}
+	m := a.Marker()
+	if strings.Contains(m[4:len(m)-3], ">") || strings.Count(m, " inputs=") != 1 {
+		t.Fatalf("marker: %s", m)
+	}
+	got, ok := ParseAssessRequest("x\n" + m + "\n")
+	if !ok || got.Recipe != a.Recipe || len(got.Inputs) != 3 || got.Inputs["code_paths"] != in["code_paths"] {
+		t.Errorf("round trip: %+v %v", got, ok)
+	}
+	if a.Marker() != m {
+		t.Error("marker not stable")
+	}
+	// Bad base64, or a bad name inside: no request at all.
+	for _, bad := range []string{"inputs=!!!", "inputs=" + base64.RawStdEncoding.EncodeToString([]byte(`{"Bad Name":"x"}`))} {
+		if _, ok := ParseAssessRequest("<!-- factory:graph-assess step=s recipe=r head=abcdef1 " + bad + " -->"); ok {
+			t.Errorf("%s: parsed", bad)
+		}
+	}
+	// No inputs: the marker is as before.
+	a.Inputs = nil
+	if strings.Contains(a.Marker(), "inputs") {
+		t.Error("an empty inputs")
 	}
 }

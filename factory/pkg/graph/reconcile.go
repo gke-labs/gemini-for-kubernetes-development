@@ -928,7 +928,7 @@ func assessments(s *Spec, ids []string, canonical map[string]Child, trigger stri
 		}
 		if due {
 			cm := pr.Comment
-			cm.Request = &AssessRequest{Step: id, Recipe: st.Assess.Recipe, Head: pr.Head}
+			cm.Request = &AssessRequest{Step: id, Recipe: st.Assess.Recipe, Head: pr.Head, Inputs: st.Assess.Inputs}
 			out = append(out, Action{Kind: ActAskAssessment, Step: id, Issue: pr.Number, CommentID: pr.CommentID, Body: cm.Body(1),
 				Unlabel: gradeLabels(pr.Labels, trigger), Labels: []string{asking}})
 		}
