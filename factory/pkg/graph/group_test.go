@@ -690,3 +690,45 @@ func TestGroupWithANoChangeStep(t *testing.T) {
 		t.Errorf("marked ready as %v, by the graph's client %v", as, f.Readied)
 	}
 }
+
+// A step whose review label the graph took off (its work in its group's
+// PR) does not get it back when the PR stops looking ready for the next
+// step: the label went off and on with the PR's readiness, every pass
+// (KCC, 2026-12-17). An active step not yet in the PR still gets it.
+func TestInGroupReviewLabelStaysOff(t *testing.T) {
+	tp, err := ParseTemplate([]byte(strings.NewReplacer(
+		"{id: controller, after: [types], title: C, body: c}", "{id: controller, after: [types], title: C, body: c, review: rc}",
+	).Replace(groupedGraph)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &tp.Spec
+	labelled := func(c Child, labels ...string) Child { c.Labels = labels; return c }
+	pass := func(ready bool, labels []string, st State) Result {
+		o := groupedObserved(s, map[string][]Child{
+			"prepopulate": {closed(101)}, "types": {closed(102)},
+			"controller": {labelled(inPR(open(103), 600, ready), labels...)},
+		})
+		o.State = st
+		return Reconcile(o)
+	}
+	// Ready: the label comes off, and the state remembers.
+	r := pass(true, []string{"overseer", "overseer/review"}, State{})
+	if got := strings.Join(kinds(r), ","); !strings.Contains(got, "remove-child-labels:controller") || !slices.Contains(r.State.ReviewOff, "controller") {
+		t.Fatalf("ready: %s, state %v", got, r.State.ReviewOff)
+	}
+	// Not ready the next pass: not put back.
+	for _, a := range pass(false, []string{"overseer"}, r.State).Actions {
+		if a.Kind == ActAddChildLabels && slices.Contains(a.Labels, "overseer/review") {
+			t.Errorf("put back: %+v", a)
+		}
+	}
+	// Never taken off (an active step): topped up as before.
+	added := false
+	for _, a := range pass(false, []string{"overseer"}, State{}).Actions {
+		added = added || (a.Kind == ActAddChildLabels && slices.Contains(a.Labels, "overseer/review"))
+	}
+	if !added {
+		t.Error("an active step did not get its review label")
+	}
+}
