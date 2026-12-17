@@ -718,14 +718,14 @@ func applyOne(ctx context.Context, gh GitHub, opts Options, p *Pass, a Action) e
 			return opts.MarkReadyAs(ctx, a.Issue, a.As)
 		}
 		return gh.MarkPullRequestReady(ctx, a.Issue)
-	case ActRemoveChildLabels, ActRemovePRLabels:
+	case ActRemoveChildLabels, ActRemovePRLabels, ActDropGradeLabels, ActClearAssessment:
 		for _, l := range a.Labels {
 			if err := gh.RemoveLabel(ctx, a.Issue, l); err != nil && !github.IsNotFound(err) {
 				return err
 			}
 		}
 		return nil
-	case ActAddChildLabels, ActAddParentLabels, ActAddPRLabels:
+	case ActAddChildLabels, ActAddParentLabels, ActAddPRLabels, ActFlagAssessment:
 		return addLabels(ctx, gh, p, a.Issue, a.Labels)
 	case ActAddChildAssignees:
 		// Not the pass's failure - the rest of the graph goes on - but not
@@ -781,6 +781,12 @@ func describe(a Action, dryRun bool) string {
 		return fmt.Sprintf("%sask for step %s's assessment on #%d", would, a.Step, a.Issue)
 	case ActRecordGrade:
 		return fmt.Sprintf("%srecord step %s's grade %s on #%d", would, a.Step, a.Grade, a.Issue)
+	case ActDropGradeLabels:
+		return fmt.Sprintf("%sunlabel PR #%d %s (not the grade recorded for step %s at its head)", would, a.Issue, strings.Join(a.Labels, ", "), a.Step)
+	case ActFlagAssessment:
+		return fmt.Sprintf("%slabel #%d (step %s) %s: graded %s on #%d", would, a.Issue, a.Step, strings.Join(a.Labels, ", "), a.Grade, a.Of)
+	case ActClearAssessment:
+		return fmt.Sprintf("%sunlabel #%d (step %s) %s: graded %s on #%d", would, a.Issue, a.Step, strings.Join(a.Labels, ", "), a.Grade, a.Of)
 	case ActMarkGroupPRReady:
 		as := ""
 		if a.As != "" {

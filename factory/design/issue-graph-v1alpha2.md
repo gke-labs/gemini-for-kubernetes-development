@@ -2,7 +2,7 @@
 
 | Metadata | Details |
 | :--- | :--- |
-| **Status** | Building. Step 1 (#2312): the v1alpha2 reader. Step 2 (#2313): §6, handed-over PRs. §5 assessment: 3a (#2315) the `graph-assess` rule; 3b step `assess`, asking, grades and `pass`. Next: 3c the label and `on-fail`, then `factory graph migrate`. |
+| **Status** | Building. Step 1 (#2312): the v1alpha2 reader. Step 2 (#2313): §6, handed-over PRs. §5 assessment: 3a (#2315) the `graph-assess` rule; 3b (#2316) step `assess`, asking, grades and `pass`; 3c the grade label, `on-fail: needs-human` and the override. Next: `on-fail: fix`, then `factory graph migrate`. |
 | **Created** | 2026-12-16 |
 | **Builds on** | [issue-graph.md](issue-graph.md) (v1alpha1: steps, `after`, grouping, `requires`), [issue-graph-plans.md](issue-graph-plans.md), [watch-rules.md](watch-rules.md) |
 | **Scope** | `factory/pkg/graph`, the watch's graph subcontroller, `factory graph` CLI; KCC's `.agents/graphs` and `.agents/watch/assess-*` |

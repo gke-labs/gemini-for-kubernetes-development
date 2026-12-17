@@ -249,8 +249,25 @@ recorded and nothing waits on it. Grades are the PR's, not the step's
 issue's, so regrouping steps into fewer or more PRs keeps them working.
 `factory graph validate` warns about a PR whose last step has no
 `assess` (it has no merge grade). `assess` is not allowed in v1alpha1
-graphs, in plans, or on `finally`; `on-fail` accepts only `needs-human`
-for now and is not acted on yet.
+graphs, in plans, or on `finally`.
+
+A grade **fails** mid-PR when it is not in `pass`, and on a PR's last
+step when it is not in `pass` if given, else when it is `poor` (`fair`
+does not fail; it just doesn't auto-merge). A failing grade at the PR's
+head labels the step's sub-issue `<t>/needs-human`, and the status says
+so; a passing grade at a later head takes that label off again
+(`on-fail: needs-human`, the default and, so far, the only value). A
+maintainer lets the PR go on despite a failing grade by labelling the
+step's sub-issue `<t>/assessment-override`: the next step starts and
+nothing is flagged. To have a step graded again, take its grade line out
+of the keyed comment.
+
+On a PR whose last step has `assess`, the grade label is the graph's:
+only the last step's grade recorded at the PR's head may be on it. The
+graph takes off a label made stale by a push, the label a mid-PR step's
+run left, and one a person or another rule put on - labelling the PR
+`good` by hand does nothing. While an assessment is asked for at the
+head, the labels are left to the run.
 
 ### Validating a graph: `factory graph validate`
 

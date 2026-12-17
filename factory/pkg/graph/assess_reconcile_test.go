@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -94,8 +95,10 @@ func TestReconcileAssessments(t *testing.T) {
 	}
 	// A grade not in pass: controller waits, saying why.
 	r = run(map[string][]Child{"mockgcp": {mock(AssessPR{Number: 500, Head: h1, Draft: true, CommentID: 9, Comment: graded("mockgcp", h1, GradePoor)}, true)}})
-	if w := waiting(r, "controller"); len(r.Actions) != 0 || w != "Pending: step mockgcp graded poor on #500, not one of good, fair" {
+	if w := waiting(r, "controller"); strings.Join(kinds(r), ",") != "flag-assessment:mockgcp" || w != "Pending: step mockgcp graded poor on #500, not one of good, fair" {
 		t.Errorf("poor: %v %s", kinds(r), w)
+	} else if a := r.Actions[0]; a.Issue != 101 || strings.Join(a.Labels, ",") != "overseer/needs-human" {
+		t.Errorf("poor: flags %+v", a)
 	}
 	// A grade of an earlier head: asked again at this one.
 	r = run(map[string][]Child{"mockgcp": {mock(AssessPR{Number: 500, Head: h2, Draft: true, CommentID: 9, Comment: graded("mockgcp", h1, GradeGood)}, true)}})
@@ -206,5 +209,96 @@ func TestSyncAssessment(t *testing.T) {
 	sync(t, f, opts)
 	if childOf(f, 100, "controller") == 0 {
 		t.Error("controller did not start on a passing grade")
+	}
+}
+
+// §5.3 and on-fail: the merge grade's label is the graph's, a failing grade
+// flags the step's child, and a maintainer's override lets the PR go on.
+func TestAssessLabelsAndOnFail(t *testing.T) {
+	s := parseValid(t, assessGraph)
+	run := func(children map[string][]Child) Result {
+		o := groupedObserved(s, withFirst(children))
+		o.Grouped = true
+		return Reconcile(o)
+	}
+	acts := func(r Result) string {
+		var out []string
+		for _, a := range r.Actions {
+			out = append(out, fmt.Sprintf("%s:%s#%d[%s]", a.Kind, a.Step, a.Issue, strings.Join(a.Labels, ",")))
+		}
+		return strings.Join(out, " ")
+	}
+	mid := func(pr AssessPR, labels ...string) Child {
+		c := assessed(pr)(inPR(open(101), 500, true))
+		c.Labels = labels
+		return c
+	}
+	all := func(pr AssessPR) map[string][]Child {
+		return map[string][]Child{
+			"mockgcp":    {assessed(pr)(inPR(open(101), 500, true))},
+			"controller": {inPR(open(102), 500, true)},
+			"vp":         {assessed(pr)(inPR(open(103), 500, true))},
+		}
+	}
+
+	// Mid-PR: the run's label stays until the grade is recorded, then goes
+	// (it is not the merge grade).
+	pr := AssessPR{Number: 500, Head: h1, Draft: true, CommentID: 9, Labels: []string{"overseer/assessment/good"}, Comment: graded("mockgcp", h1, GradeGood)}
+	if got := acts(run(map[string][]Child{"mockgcp": {mid(pr)}})); got != "drop-grade-labels:vp#500[overseer/assessment/good] create-child:controller#0[overseer]" {
+		t.Errorf("mid-PR label: %s", got)
+	}
+	// The merge grade at head: kept. A push (new head): taken off.
+	pr = AssessPR{Number: 500, Head: h1, Labels: []string{"overseer/ready-for-human", "overseer/assessment/good"}, CommentID: 9,
+		Comment: AssessComment{Grades: []Grade{{Step: "mockgcp", Head: h1, Grade: GradeGood}, {Step: "vp", Head: h1, Grade: GradeGood}}}}
+	if got := acts(run(all(pr))); got != "" {
+		t.Errorf("merge grade at head: %s", got)
+	}
+	pushed := pr
+	pushed.Head, pushed.Labels = h2, []string{"overseer/assessment/good"}
+	pushed.Draft = true
+	if got := acts(run(all(pushed))); got != "drop-grade-labels:vp#500[overseer/assessment/good]" {
+		t.Errorf("after a push: %s", got)
+	}
+	// A label a person put on, not the recorded grade: taken off.
+	hand := pr
+	hand.Labels = []string{"overseer/ready-for-human", "overseer/assessment/good", "overseer/assessment/fair"}
+	if got := acts(run(all(hand))); got != "drop-grade-labels:vp#500[overseer/assessment/fair]" {
+		t.Errorf("a hand label: %s", got)
+	}
+	// Asked at head: left to the run and its record.
+	asking := pushed
+	asking.Comment.Request = &AssessRequest{Step: "mockgcp", Recipe: "assess-mockgcp", Head: h2}
+	asking.Labels = []string{"overseer/graph-assess", "overseer/assessment/fair"}
+	if got := acts(run(map[string][]Child{"mockgcp": {mid(asking)}})); got != "" {
+		t.Errorf("asked at head: %s", got)
+	}
+
+	// The last step graded poor (no pass): its child flagged; fair is no failure.
+	poor := pr
+	poor.Labels = []string{"overseer/ready-for-human", "overseer/assessment/poor"}
+	poor.Comment = AssessComment{Grades: []Grade{{Step: "mockgcp", Head: h1, Grade: GradeGood}, {Step: "vp", Head: h1, Grade: GradePoor}}}
+	if got := acts(run(all(poor))); got != "flag-assessment:vp#103[overseer/needs-human]" {
+		t.Errorf("last step poor: %s", got)
+	}
+	fair := poor
+	fair.Labels = []string{"overseer/ready-for-human", "overseer/assessment/fair"}
+	fair.Comment.Grades[1].Grade = GradeFair
+	if got := acts(run(all(fair))); got != "" {
+		t.Errorf("last step fair: %s", got)
+	}
+
+	// Mid-PR poor, flagged already: nothing more; a passing grade at a new
+	// head takes the flag off.
+	bad := AssessPR{Number: 500, Head: h1, Draft: true, CommentID: 9, Comment: graded("mockgcp", h1, GradePoor)}
+	if got := acts(run(map[string][]Child{"mockgcp": {mid(bad, "overseer/needs-human")}})); got != "" {
+		t.Errorf("flagged: %s", got)
+	}
+	good := AssessPR{Number: 500, Head: h2, Draft: true, CommentID: 9, Comment: graded("mockgcp", h2, GradeGood)}
+	if got := acts(run(map[string][]Child{"mockgcp": {mid(good, "overseer/needs-human")}})); got != "clear-assessment:mockgcp#101[overseer/needs-human] create-child:controller#0[overseer]" {
+		t.Errorf("passed again: %s", got)
+	}
+	// Override: the next step starts despite poor, and nothing is flagged.
+	if got := acts(run(map[string][]Child{"mockgcp": {mid(bad, "overseer/assessment-override")}})); got != "create-child:controller#0[overseer]" {
+		t.Errorf("override: %s", got)
 	}
 }
