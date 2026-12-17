@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	githubv39 "github.com/google/go-github/v39/github"
+
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/graph/graphtest"
 )
 
@@ -305,9 +307,25 @@ func TestAssessLabelsAndOnFail(t *testing.T) {
 	if got := acts(run(map[string][]Child{"mockgcp": {mid(good, "overseer/needs-human")}})); got != "clear-assessment:mockgcp#101[overseer/needs-human] create-child:controller#0[overseer]" {
 		t.Errorf("passed again: %s", got)
 	}
-	// Override: the next step starts despite poor, and nothing is flagged.
-	if got := acts(run(map[string][]Child{"mockgcp": {mid(bad, "overseer/assessment-override")}})); got != "create-child:controller#0[overseer]" {
+	// Override by a person: the next step starts despite poor, and nothing
+	// is flagged.
+	over := mid(bad, "overseer/assessment-override")
+	over.OverrideBy = "alice"
+	if got := acts(run(map[string][]Child{"mockgcp": {over}})); got != "create-child:controller#0[overseer]" {
 		t.Errorf("override: %s", got)
+	}
+	// By a pool bot, or no one known: it does not count.
+	byBot := mid(bad, "overseer/assessment-override")
+	byBot.OverrideIgnored = "walle-agent-bot"
+	if got := acts(run(map[string][]Child{"mockgcp": {byBot}})); got != "flag-assessment:mockgcp#101[overseer/needs-human]" {
+		t.Errorf("override by a bot: %s", got)
+	}
+	// The step passes on its own at a later head: the override comes off
+	// (with the flag), so the next failing grade gates again.
+	passed := mid(good, "overseer/assessment-override", "overseer/needs-human")
+	passed.OverrideBy = "alice"
+	if got := acts(run(map[string][]Child{"mockgcp": {passed}})); got != "clear-assessment:mockgcp#101[overseer/needs-human,overseer/assessment-override] create-child:controller#0[overseer]" {
+		t.Errorf("passed after an override: %s", got)
 	}
 }
 
@@ -517,5 +535,35 @@ func TestAssessInputs(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "assess.inputs") {
 		t.Errorf("a bad input name: %v", err)
+	}
+}
+
+// Who put the override on is read from the child's timeline: a person's
+// counts and the status names them; a pool bot's is ignored.
+func TestSyncOverrideBy(t *testing.T) {
+	for _, tc := range []struct{ who, want string }{
+		{"alice", "overridden by @alice"},
+		{"walle-agent-bot", "override by @walle-agent-bot ignored (a bot)"},
+	} {
+		f := graphtest.New()
+		f.Files[".agents/graphs/bf.yaml"] = assessGraph
+		f.Issues[100] = &graphtest.Issue{Title: "Migrate X", Body: "```factory-graph\ngraph: bf\n```\n", Author: "alice", Assoc: "MEMBER", Open: true}
+		opts := Options{Issue: 100, Trigger: "overseer", BotLogin: "watcher", Pool: []string{"lovelace-coder-bot", "walle-agent-bot", "watcher"}}
+		sync(t, f, opts)
+		mock := childOf(f, 100, "mockgcp")
+		pr := &graphtest.Issue{Title: "Mock X", Body: "Fixes #" + strconv.Itoa(mock), Author: "lovelace-coder-bot", Open: true, IsPR: true, Draft: true, Head: h1, Checks: []string{"success"}, Labels: []string{"overseer"}}
+		f.Issues[500] = pr
+		f.Issues[mock].Refs = []int{500}
+		sync(t, f, opts) // asks
+		pr.Labels = []string{"overseer", "overseer/assessment/poor"}
+		sync(t, f, opts) // records poor
+		f.Issues[mock].Labels = append(f.Issues[mock].Labels, "overseer/assessment-override")
+		f.Issues[mock].Events = append(f.Issues[mock].Events, &githubv39.Timeline{Event: githubv39.String("labeled"),
+			Label: &githubv39.Label{Name: githubv39.String("overseer/assessment-override")}, Actor: &githubv39.User{Login: githubv39.String(tc.who)}})
+		p := sync(t, f, opts)
+		started := childOf(f, 100, "controller") != 0
+		if started != (tc.who == "alice") || !strings.Contains(p.Status, tc.want) {
+			t.Errorf("%s: controller started %v; status:\n%s", tc.who, started, p.Status)
+		}
 	}
 }

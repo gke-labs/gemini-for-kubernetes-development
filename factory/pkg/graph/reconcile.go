@@ -131,7 +131,17 @@ type Child struct {
 	// Assess is, for an open child of a step with assess, the PR its work
 	// is in, as its assessment reads it; nil when not read or none yet.
 	Assess *AssessPR
+	// OverrideBy is, for an open child labelled <trigger>/assessment-override
+	// (OverrideLabel), who put the label on: a person, whose override
+	// counts. OverrideIgnored is a pool bot who did, whose does not - an
+	// override is a maintainer's call on a model's grade, not another
+	// model's.
+	OverrideBy, OverrideIgnored string
 }
+
+// overridden is whether a person has overridden the child's step's
+// assessment (Child.OverrideBy).
+func (c Child) overridden() bool { return c.OverrideBy != "" }
 
 // Receipt is a done step's receipt as observed: the PR that did its work
 // (0 for ReceiptMaster), whether it is a merged PR, and its labels.
@@ -234,9 +244,12 @@ type AssessStatus struct {
 	// Asked is whether an assessment is asked for at the PR's head, and
 	// Running whether its run is queued or running (the trigger label).
 	Asked, Running bool
-	// Passes is whether Grade is in the step's pass; Overridden whether a
-	// maintainer let the PR go on regardless.
-	Passes, Overridden bool
+	// Passes is whether Grade is in the step's pass.
+	Passes bool
+	// OverrideBy is the person who let the PR go on regardless
+	// (Child.OverrideBy); OverrideIgnored a pool bot whose override does
+	// not count.
+	OverrideBy, OverrideIgnored string
 }
 
 // Kinds of action (Action.Kind).
@@ -806,7 +819,7 @@ func unmetAssessment(s *Spec, prev string, canonical map[string]Child, trigger s
 	st := s.Step(prev)
 	// No gate: no assess, a maintainer's override, or the step closed
 	// without a push of its own (nothing of its to grade).
-	if st == nil || st.Assess == nil || !canonical[prev].Open || containsFold(canonical[prev].Labels, trigger+"/"+OverrideLabel) {
+	if st == nil || st.Assess == nil || !canonical[prev].Open || canonical[prev].overridden() {
 		return ""
 	}
 	pr := canonical[prev].Assess
@@ -858,7 +871,7 @@ func withAssessStatus(s *Spec, steps []StepStatus, canonical map[string]Child, t
 		if pr == nil {
 			continue
 		}
-		a := &AssessStatus{PR: pr.Number, Overridden: containsFold(canonical[ss.ID].Labels, trigger+"/"+OverrideLabel)}
+		a := &AssessStatus{PR: pr.Number, OverrideBy: canonical[ss.ID].OverrideBy, OverrideIgnored: canonical[ss.ID].OverrideIgnored}
 		for _, g := range pr.Comment.Grades {
 			if g.Step == ss.ID {
 				a.Grade, a.Head, a.AtHead = g.Grade, g.Head, g.Head == pr.Head
@@ -947,19 +960,30 @@ func assessments(s *Spec, ids []string, canonical map[string]Child, trigger stri
 
 // onFail is what a step's grade at its PR's head does to the step's child
 // (Assess.OnFail, needs-human the only one so far): a failing grade - not
-// in pass, good when pass is not given - labels it <trigger>/needs-human, unless a maintainer overrode it
-// (<trigger>/assessment-override); a passing one takes that label off.
+// in pass, good when pass is not given - labels it <trigger>/needs-human,
+// unless a person overrode it (Child.OverrideBy); a passing one takes that
+// label off, and the override too: an override is for the grade it was
+// given over, and once the step passes on its own the next failing grade
+// gates again.
 func onFail(st *Step, id string, grade string, c Child, trigger string) []Action {
 	label := trigger + "/" + NeedsHumanLabel
-	has := containsFold(c.Labels, label)
-	fails := !st.Assess.Passes(grade) && !containsFold(c.Labels, trigger+"/"+OverrideLabel)
-	switch {
-	case fails && !has:
+	passes := st.Assess.Passes(grade)
+	if !passes && !c.overridden() && !containsFold(c.Labels, label) {
 		return []Action{{Kind: ActFlagAssessment, Step: id, Issue: c.Number, Of: c.Assess.Number, Grade: grade, Labels: []string{label}}}
-	case !fails && has && st.Assess.Passes(grade):
-		return []Action{{Kind: ActClearAssessment, Step: id, Issue: c.Number, Of: c.Assess.Number, Grade: grade, Labels: []string{label}}}
 	}
-	return nil
+	if !passes {
+		return nil
+	}
+	var off []string
+	for _, l := range []string{label, trigger + "/" + OverrideLabel} {
+		if containsFold(c.Labels, l) {
+			off = append(off, l)
+		}
+	}
+	if len(off) == 0 {
+		return nil
+	}
+	return []Action{{Kind: ActClearAssessment, Step: id, Issue: c.Number, Of: c.Assess.Number, Grade: grade, Labels: off}}
 }
 
 // ownGradeLabels keeps the grade labels of each PR whose last step has
@@ -1062,7 +1086,8 @@ const NeedsHumanLabel = "needs-human"
 
 // OverrideLabel, under the trigger, on a step's child lets the steps after
 // it go on despite its failing grade (design/issue-graph-v1alpha2.md
-// §5.3), and keeps on-fail from flagging it.
+// §5.3), and keeps on-fail from flagging it - when a person put it on
+// (Child.OverrideBy), and until the step's grade passes on its own.
 const OverrideLabel = "assessment-override"
 
 // needsHumanSection is what a then: ask step's child says under the step's

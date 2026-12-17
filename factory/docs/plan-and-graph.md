@@ -270,7 +270,10 @@ so; a passing grade at a later head takes that label off again
 (`on-fail: needs-human`, the default and, so far, the only value). A
 maintainer lets the PR go on despite a failing grade by labelling the
 step's sub-issue `<t>/assessment-override`: the next step starts and
-nothing is flagged. To have a step graded again, take its grade line out
+nothing is flagged, and the status says who overrode it. An override a
+pool bot put on does not count. It holds until the step's grade passes
+on its own; the graph then takes it off, so a later failing grade gates
+again. To have a step graded again, take its grade line out
 of the keyed comment.
 
 The parent's status comment has an **Assessments** section: a row per
