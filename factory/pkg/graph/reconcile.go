@@ -219,6 +219,24 @@ type StepStatus struct {
 	Waiting string
 	// Before is a step done outside the graph's receipt (Child.Before).
 	Before string
+	// Assess is, for a v1alpha2 step with assess whose PR is known, its
+	// assessment there (the status comment's Assessments section).
+	Assess *AssessStatus
+}
+
+// AssessStatus is a step's assessment on its PR, as the status shows it.
+type AssessStatus struct {
+	PR int
+	// Grade is the step's latest grade on the PR, given at Head; AtHead is
+	// whether that is still the PR's head (a push since makes it stale).
+	Grade, Head string
+	AtHead      bool
+	// Asked is whether an assessment is asked for at the PR's head, and
+	// Running whether its run is queued or running (the trigger label).
+	Asked, Running bool
+	// Passes is whether Grade is in the step's pass; Overridden whether a
+	// maintainer let the PR go on regardless.
+	Passes, Overridden bool
 }
 
 // Kinds of action (Action.Kind).
@@ -384,6 +402,9 @@ func Reconcile(o Observed) Result {
 	}
 
 	r.Steps = statuses(s, ids, canonical, o.Grouped, o.Trigger)
+	if s.HasPRs() {
+		withAssessStatus(s, r.Steps, canonical, o.Trigger)
+	}
 
 	// 2. The stop label: only the status - and the PR labels the parent no
 	// longer has taken off, so stopping a graph and taking its
@@ -494,6 +515,9 @@ func Reconcile(o Observed) Result {
 	// one taken off the parent and put back is handed down again.
 	r.State.Inherited = slices.Clone(o.Parent.Humans)
 	r.Steps = statuses(s, ids, canonical, o.Grouped, o.Trigger)
+	if s.HasPRs() {
+		withAssessStatus(s, r.Steps, canonical, o.Trigger)
+	}
 	// A step whose open child waits for a person - a fix that was blocked,
 	// or a then: ask step - says so in the status.
 	for i, ss := range r.Steps {
@@ -795,6 +819,48 @@ func unmetAssessment(s *Spec, prev string, canonical map[string]Child, trigger s
 // after a run that gave none. Due is, mid-PR, the step's push ready and
 // the next step not started; on a PR's last step, the PR handed to people
 // (ready-for-human, not a draft).
+// assessPROf is the PR a step's assessment reads: its open child's, or,
+// for a PR's last step closed without a push of its own (it needed no
+// change), the PR the earlier step's work is in - the PR still merges, on
+// its last step's grade. nil when there is none.
+func assessPROf(s *Spec, id string, canonical map[string]Child) *AssessPR {
+	c, ok := canonical[id]
+	if c.Open {
+		return c.Assess
+	}
+	if ok && s.GroupNext(id) == "" && c.GroupPR == nil {
+		if carrier := groupCarrier(s, id, canonical); carrier != "" {
+			return canonical[carrier].Assess
+		}
+	}
+	return nil
+}
+
+// withAssessStatus fills each step's AssessStatus, for the status.
+func withAssessStatus(s *Spec, steps []StepStatus, canonical map[string]Child, trigger string) {
+	for i, ss := range steps {
+		st := s.Step(ss.ID)
+		if st == nil || st.Assess == nil {
+			continue
+		}
+		pr := assessPROf(s, ss.ID, canonical)
+		if pr == nil {
+			continue
+		}
+		a := &AssessStatus{PR: pr.Number, Overridden: containsFold(canonical[ss.ID].Labels, trigger+"/"+OverrideLabel)}
+		for _, g := range pr.Comment.Grades {
+			if g.Step == ss.ID {
+				a.Grade, a.Head, a.AtHead = g.Grade, g.Head, g.Head == pr.Head
+				a.Passes = st.Assess.Passes(g.Grade)
+			}
+		}
+		if req := pr.Comment.Request; req != nil && req.Step == ss.ID && req.Head == pr.Head {
+			a.Asked, a.Running = true, containsFold(pr.Labels, trigger+"/graph-assess")
+		}
+		steps[i].Assess = a
+	}
+}
+
 func assessments(s *Spec, ids []string, canonical map[string]Child, trigger string) []Action {
 	var out []Action
 	asking := trigger + "/graph-assess"
@@ -804,18 +870,7 @@ func assessments(s *Spec, ids []string, canonical map[string]Child, trigger stri
 			continue
 		}
 		next := s.GroupNext(id)
-		pr := c.Assess
-		if !c.Open {
-			// A PR's last step closed without a push of its own (it needed
-			// no change): the PR still merges, on its last step's grade -
-			// read from the PR the earlier step's work is in.
-			pr = nil
-			if next == "" && c.GroupPR == nil {
-				if carrier := groupCarrier(s, id, canonical); carrier != "" {
-					pr = canonical[carrier].Assess
-				}
-			}
-		}
+		pr := assessPROf(s, id, canonical)
 		if pr == nil || pr.Head == "" {
 			continue
 		}

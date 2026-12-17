@@ -267,6 +267,11 @@ step's sub-issue `<t>/assessment-override`: the next step starts and
 nothing is flagged. To have a step graded again, take its grade line out
 of the keyed comment.
 
+The parent's status comment has an **Assessments** section: a row per
+step with `assess` - its PR, its grade there (struck through once a push
+made it stale, or ⏳ while it is being assessed), whether it passes, and
+what it gates (the next step, or the merge).
+
 A mid-PR step's grade label only carries the grade back: the graph takes
 it off as it records the grade. On a PR whose last step has `assess`, the
 grade label is the graph's: only the last step's grade recorded at the

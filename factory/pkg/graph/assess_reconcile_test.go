@@ -360,6 +360,14 @@ func TestAssessRecordAndNoChange(t *testing.T) {
 		t.Errorf("gate closed with no change: %s", got)
 	}
 
+	// vp not started yet: nothing is asked for it.
+	notYet := AssessPR{Number: 500, Head: h2, Labels: []string{"overseer/ready-for-human"}}
+	if got := strings.Join(kinds(run(s, map[string][]Child{
+		"mockgcp":    {inPR(open(101), 500, true)},
+		"controller": {assessed(notYet)(inPR(open(102), 500, true))},
+	})), ","); got != "create-child:vp" {
+		t.Errorf("last step not started: %s", got)
+	}
 	// vp closed with no change, the PR (controller's work) handed over:
 	// vp's assessment is asked for on it.
 	handed := AssessPR{Number: 500, Head: h2, Labels: []string{"overseer/ready-for-human"}}
@@ -395,5 +403,45 @@ func TestAssessRecordAndNoChange(t *testing.T) {
 	}
 	if !slices.Contains(kinds(r), "record-grade:vp") {
 		t.Errorf("last step closed, record: %v", kinds(r))
+	}
+}
+
+// The status's Assessments section: one row per assessed step.
+func TestRenderAssessments(t *testing.T) {
+	s := parseValid(t, assessGraph)
+	pr := AssessPR{Number: 500, Head: h2, Draft: true, CommentID: 9, Labels: []string{"overseer/graph-assess"},
+		Comment: AssessComment{Request: &AssessRequest{Step: "vp", Recipe: "assess-vp", Head: h2}, Grades: []Grade{{Step: "mockgcp", Head: h1, Grade: GradeFair}}}}
+	o := groupedObserved(s, withFirst(map[string][]Child{
+		"mockgcp":    {assessed(pr)(inPR(open(101), 500, true))},
+		"controller": {inPR(open(102), 500, true)},
+		"vp":         {assessed(pr)(inPR(open(103), 500, true))},
+	}))
+	o.Grouped = true
+	body := RenderStatus("bf", 0, s, Reconcile(o))
+	for _, want := range []string{
+		"#### Assessments",
+		"| mockgcp | #500 | ~~fair~~ at 11111111 (pushed since) | gates controller · passes on good, fair |",
+		"| vp | #500 | ⏳ assessing | merge grade · passes on good |",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q in:\n%s", want, body)
+		}
+	}
+	pr.Labels, pr.Comment = nil, graded("mockgcp", h2, GradePoor)
+	o = groupedObserved(s, withFirst(map[string][]Child{"mockgcp": {assessed(pr)(inPR(open(101), 500, true))}}))
+	o.Grouped = true
+	body = RenderStatus("bf", 0, s, Reconcile(o))
+	for _, want := range []string{
+		"| mockgcp | #500 | **poor** | ❌ fails · gates controller · passes on good, fair |",
+		"| vp | - | not yet | merge grade · passes on good |",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q in:\n%s", want, body)
+		}
+	}
+	// No assess: no section.
+	plain := parseValid(t, strings.NewReplacer(", assess: {recipe: assess-mockgcp, pass: [good, fair]}", "", ", assess: {recipe: assess-vp}", "").Replace(assessGraph))
+	if body := RenderStatus("bf", 0, plain, Reconcile(groupedObserved(plain, nil))); strings.Contains(body, "Assessments") {
+		t.Error("a section with no assess")
 	}
 }
