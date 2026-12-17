@@ -142,10 +142,17 @@ func explainRule(r *Rule, it Item, env Env, st Step) Step {
 			d.Recipe = it.GraphAssessRecipe
 		}
 		d.Hooks = Hooks(r, it, env)
-		if len(r.Run.Inputs) > 0 {
+		if len(r.Run.Inputs) > 0 || (r.Run.Recipe == GraphAssessRecipe && len(it.GraphAssessInputs) > 0) {
 			d.Inputs = map[string]string{}
 			for k, v := range r.Run.Inputs {
 				d.Inputs[k] = fillInput(v, it, env)
+			}
+			if r.Run.Recipe == GraphAssessRecipe {
+				// The graph's step's inputs, as written: the graph file's,
+				// not filled from the item.
+				for k, v := range it.GraphAssessInputs {
+					d.Inputs[k] = v
+				}
 			}
 		}
 		st.Decision = &d

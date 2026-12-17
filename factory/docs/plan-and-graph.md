@@ -231,6 +231,11 @@ prs:
         assess: {recipe: assess-validate-promotion}             # the PR's merge grade; only good passes
 ```
 
+`assess.inputs` are the recipe's inputs, as a rule's `run.inputs` - one
+recipe can grade different steps:
+`assess: {recipe: assess-controller, inputs: {mode: tf-field, skill: ..., code_paths: ...}}`.
+They travel in the graph's request on the PR and reach the run.
+
 The graph asks for an assessment on the step's PR: a mid-PR step once
 it has pushed and the PR is green, before the next step starts; a PR's
 last step once the PR is ready for people (not a draft, labelled

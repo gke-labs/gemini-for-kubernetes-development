@@ -22,8 +22,11 @@ run:
   recipe: "{{graph-assess-recipe}}"
   apply: [comment, label]
   on-start:
-    # The grade this run gives is the only one on the PR when it ends.
-    unlabel: ["{{trigger}}/assessment/good", "{{trigger}}/assessment/fair", "{{trigger}}/assessment/poor"]
+    # The grade this run gives is the only one on the PR when it ends; and
+    # the needs-human a repository's rule put on the PR for an earlier
+    # fair or poor grade comes off with it, as its assess rules' on-start
+    # did (KCC's needs-human-on-poor puts it back for this run's).
+    unlabel: ["{{trigger}}/assessment/good", "{{trigger}}/assessment/fair", "{{trigger}}/assessment/poor", "{{trigger}}/needs-human"]
   on-end:
     unlabel: ["{{trigger}}/graph-assess"]
 policy:

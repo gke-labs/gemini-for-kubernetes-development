@@ -62,7 +62,7 @@ func TestReconcileAssessments(t *testing.T) {
 		t.Fatalf("ready: %s", got)
 	}
 	a := r.Actions[0]
-	if req, ok := ParseAssessRequest(a.Body); !ok || req != (AssessRequest{Step: "mockgcp", Recipe: "assess-mockgcp", Head: h1}) || !IsAssessComment(a.Body) ||
+	if req, ok := ParseAssessRequest(a.Body); !ok || req.Step != "mockgcp" || req.Recipe != "assess-mockgcp" || req.Head != h1 || req.Inputs != nil || !IsAssessComment(a.Body) ||
 		strings.Join(a.Labels, ",") != "overseer/graph-assess" || strings.Join(a.Unlabel, ",") != "overseer/assessment/good" || a.Issue != 500 {
 		t.Errorf("ask: %+v", a)
 	}
@@ -490,5 +490,32 @@ func TestAssessAdoptsLabelOnFirstPass(t *testing.T) {
 	o.Grouped = true
 	if got := strings.Join(kinds(Reconcile(o)), ","); got != "ask-assessment:mockgcp" {
 		t.Errorf("mid-PR: %s", got)
+	}
+}
+
+// A step's assess.inputs ride in the ask; bad ones are rejected up front.
+func TestAssessInputs(t *testing.T) {
+	g := strings.Replace(assessGraph, "assess: {recipe: assess-vp}", "assess: {recipe: assess-vp, inputs: {mode: tf-field, code_paths: \"apis/,go.mod\"}}", 1)
+	s := parseValid(t, g)
+	o := groupedObserved(s, withFirst(map[string][]Child{
+		"mockgcp":    {inPR(open(101), 500, true)},
+		"controller": {inPR(open(102), 500, true)},
+		"vp":         {assessed(AssessPR{Number: 500, Head: h1, CommentID: 9, Labels: []string{"overseer/ready-for-human"}})(inPR(open(103), 500, true))},
+	}))
+	o.Grouped, o.State.Assessed = true, true
+	r := Reconcile(o)
+	if len(r.Actions) != 1 || r.Actions[0].Kind != ActAskAssessment {
+		t.Fatalf("ask: %v", kinds(r))
+	}
+	if req, ok := ParseAssessRequest(r.Actions[0].Body); !ok || req.Inputs["mode"] != "tf-field" || req.Inputs["code_paths"] != "apis/,go.mod" {
+		t.Errorf("ask carries %+v", req)
+	}
+	bad := strings.Replace(assessGraph, "assess: {recipe: assess-vp}", "assess: {recipe: assess-vp, inputs: {Bad Name: x}}", 1)
+	tp, err := ParseTemplate([]byte(bad))
+	if err == nil {
+		err = tp.Validate()
+	}
+	if err == nil || !strings.Contains(err.Error(), "assess.inputs") {
+		t.Errorf("a bad input name: %v", err)
 	}
 }
