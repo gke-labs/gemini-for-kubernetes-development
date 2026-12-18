@@ -1,0 +1,68 @@
+rules:
+  - name: triage
+    order: 10
+    trusted_author: true
+    has_labels:
+      - "<t>/triage"
+    turn_kind: triage
+    access: read_only
+    on_end_remove_labels:
+      - "<t>/triage"
+    cooldown_success: 10m
+    cooldown_fail: 15m
+    give_up: 3
+    give_up_reset:
+      - pause
+
+  - name: plan
+    order: 14
+    trusted_author: true
+    has_labels:
+      - "<t>/plan"
+    turn_kind: plan
+    access: read_only
+    on_success_add_labels:
+      - "<t>/planned"
+    on_end_remove_labels:
+      - "<t>/plan"
+    cooldown_success: 10m
+    cooldown_fail: 15m
+    give_up: 3
+    give_up_reset:
+      - pause
+
+  - name: implement
+    order: 16
+    trusted_author: true
+    has_labels:
+      - "<t>/implement"
+      - "<t>/planned"
+    has_linked_proposal: false
+    turn_kind: implement
+    access: read_write
+    on_end_remove_labels:
+      - "<t>/implement"
+    cooldown_success: 10m
+    cooldown_fail: 15m
+    give_up: 3
+    give_up_reset:
+      - pause
+
+  - name: fix
+    order: 20
+    trusted_author: true
+    has_labels:
+      - "<t>"
+    lacks_labels:
+      - "<t>/plan"
+      - "<t>/planned"
+      - "<t>/needs-human"
+    has_linked_proposal: false
+    turn_kind: fix
+    access: read_write
+    dedupe: update
+    cooldown_success: 10m
+    cooldown_fail: 20m
+    give_up: 3
+    give_up_reset:
+      - pause

@@ -1,0 +1,138 @@
+# Copyright 2026 The Gemini For Kubernetes Development Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: deploy overseer-ax to autopush
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'overseer-ax/**'
+      - '.github/workflows/deploy-overseer-ax-autopush.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+  CONTROLLER_REPO: gke-labs/gemini-for-kubernetes-development/overseer-ax
+  RUNNER_REPO: gke-labs/gemini-for-kubernetes-development/overseer-ax-runner
+
+jobs:
+  build-and-publish:
+    if: github.repository == 'gke-labs/gemini-for-kubernetes-development'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      controller_image: ${{ env.REGISTRY }}/${{ env.CONTROLLER_REPO }}@${{ steps.controller.outputs.digest }}
+      runner_image: ${{ env.REGISTRY }}/${{ env.RUNNER_REPO }}@${{ steps.runner.outputs.digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: overseer-ax/go.mod
+          cache-dependency-path: overseer-ax/go.sum
+
+      - name: Vet and test
+        working-directory: overseer-ax
+        env:
+          GOWORK: 'off'
+        run: |
+          go vet ./...
+          go test -race ./...
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push controller
+        id: controller
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./overseer-ax
+          file: overseer-ax/images/overseer-ax/Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.CONTROLLER_REPO }}:latest
+            ${{ env.REGISTRY }}/${{ env.CONTROLLER_REPO }}:${{ github.sha }}
+          cache-from: type=gha,scope=overseer-ax-controller
+          cache-to: type=gha,mode=max,scope=overseer-ax-controller
+
+      - name: Build and push runner
+        id: runner
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./overseer-ax
+          file: overseer-ax/images/runner/Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.RUNNER_REPO }}:latest
+            ${{ env.REGISTRY }}/${{ env.RUNNER_REPO }}:${{ github.sha }}
+          cache-from: type=gha,scope=overseer-ax-runner
+          cache-to: type=gha,mode=max,scope=overseer-ax-runner
+
+  deploy:
+    needs: [build-and-publish]
+    if: github.repository == 'gke-labs/gemini-for-kubernetes-development'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: deploy-overseer-ax-test
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate cluster variables
+        env:
+          CLUSTER_NAME: ${{ vars.GKE_OVERSEER_AX_CLUSTER }}
+          CLUSTER_LOCATION: ${{ vars.GKE_OVERSEER_AX_LOCATION }}
+        run: |
+          : "${CLUSTER_NAME:?Repository variable GKE_OVERSEER_AX_CLUSTER is not set}"
+          : "${CLUSTER_LOCATION:?Repository variable GKE_OVERSEER_AX_LOCATION is not set}"
+
+      - name: Google Auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          credentials_json: ${{ secrets.GKE_SA_KEY }}
+
+      - name: Set up GKE credentials
+        uses: google-github-actions/get-gke-credentials@3da1e46a907576cefaa90c484278bb5b259dd395 # v3
+        with:
+          cluster_name: ${{ vars.GKE_OVERSEER_AX_CLUSTER }}
+          location: ${{ vars.GKE_OVERSEER_AX_LOCATION }}
+
+      - name: Deploy overseer-ax
+        env:
+          CONTROLLER_IMAGE: ${{ needs.build-and-publish.outputs.controller_image }}
+          RUNNER_IMAGE: ${{ needs.build-and-publish.outputs.runner_image }}
+        run: ./overseer-ax/scripts/upgrade.sh

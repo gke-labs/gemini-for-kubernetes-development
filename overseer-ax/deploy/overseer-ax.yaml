@@ -1,0 +1,126 @@
+# GKE Standard deployment manifests for the overseer-ax control plane.
+# Prerequisites:
+#   1. Create Secret `overseer-github` in namespace `overseer-ax` with key `token`.
+#   2. Create ConfigMap `overseer-ax-config` in namespace `overseer-ax` with key `config.yaml`
+#      (see config.example.yaml; set `store_path: /var/lib/overseer-ax/overseer-ax.db`).
+#   3. Replace `OVERSEER_AX_IMAGE` with your digest-pinned Artifact Registry image.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: overseer-ax
+  labels:
+    kubernetes.io/metadata.name: overseer-ax
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: overseer-ax
+  namespace: overseer-ax
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: overseer-ax-data
+  namespace: overseer-ax
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: overseer-ax
+  namespace: overseer-ax
+  labels:
+    app.kubernetes.io/name: overseer-ax
+spec:
+  replicas: 1
+  # SQLite WAL + ReadWriteOnce PVC requires stopping the old pod before starting the new one.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: overseer-ax
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: overseer-ax
+    spec:
+      serviceAccountName: overseer-ax
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        runAsNonRoot: true
+      containers:
+        - name: overseer-ax
+          image: OVERSEER_AX_IMAGE
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          args:
+            - "--config=/etc/overseer-ax/config.yaml"
+          env:
+            - name: GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: overseer-github
+                  key: token
+          ports:
+            - name: callback
+              containerPort: 8090
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: callback
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: callback
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/overseer-ax
+            - name: config
+              mountPath: /etc/overseer-ax
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: overseer-ax-data
+        - name: config
+          configMap:
+            name: overseer-ax-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: overseer-ax
+  namespace: overseer-ax
+  labels:
+    app.kubernetes.io/name: overseer-ax
+spec:
+  selector:
+    app.kubernetes.io/name: overseer-ax
+  ports:
+    - name: callback
+      port: 8090
+      targetPort: callback
+      protocol: TCP

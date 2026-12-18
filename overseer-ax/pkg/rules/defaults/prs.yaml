@@ -1,0 +1,66 @@
+rules:
+  - name: comments
+    order: 10
+    has_unacked_comments: true
+    turn_kind: care-comments
+    access: read_write
+    give_up: 3
+    give_up_failed_only: true
+    give_up_reset:
+      - head
+      - pause
+
+  - name: conflict
+    order: 20
+    mergeable: conflicting
+    turn_kind: care-rebase
+    access: read_write
+    dedupe: head
+    give_up: 2
+    give_up_reset:
+      - head
+      - pause
+
+  - name: ci
+    order: 30
+    checks: failing
+    turn_kind: care-ci
+    access: read_write
+    cooldown_success: 30m
+    cooldown_fail: 15m
+    cooldown_reset:
+      - head
+    give_up: 3
+    give_up_reset:
+      - pause
+
+  - name: review
+    order: 40
+    checks: green
+    has_unacked_comments: false
+    approved: false
+    reviewed_at_head: false
+    wants_review: true
+    turn_kind: review
+    access: read_only
+    dedupe: head
+    cooldown_fail: 30m
+    give_up: 3
+    give_up_failed_only: true
+    give_up_reset:
+      - head
+      - pause
+
+  - name: ready
+    order: 50
+    lacks_labels:
+      - "<t>/ready-for-human"
+    draft: false
+    mergeable: clean
+    checks: green
+    has_unacked_comments: false
+    review_satisfied: true
+    add_labels:
+      - "<t>/ready-for-human"
+    remove_labels:
+      - "<t>/review"

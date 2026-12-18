@@ -1,0 +1,56 @@
+store_path: /var/lib/overseer-ax/state.db
+
+github:
+  # Fine-grained PAT env var (default: GITHUB_TOKEN).
+  # Swap to a GitHub App by implementing vcs.TokenSource (see pkg/vcs/github/auth.go).
+  token_env: GITHUB_TOKEN
+  bot_login: my-overseer-bot
+
+ax:
+  server_addr: ax-server.ax-system.svc.cluster.local:8080
+  atespace: default
+  callback_listen: ":8090"
+  # Reachable from inside the AX sandbox via deploy/gateways.yaml (gw-agent).
+  callback_url: http://overseer-ax.overseer-ax.svc.cluster.local:8090
+  agent_gateway: gw-agent
+  setup_gateway: gw-setup
+  # Set true on Agent Substrate v1.1+ when injecting actorJwt in gw-agent.
+  use_actor_jwt: false
+  debug_tasks: false
+
+agent:
+  # Must be pinned by @sha256 digest (AX rejects mutable tags).
+  image: REGION-docker.pkg.dev/YOUR_PROJECT/overseer-ax/runner@sha256:REPLACE_ME
+  command:
+    - /usr/local/bin/ax-launcher
+  # Keep false so automated reviews downgrade APPROVE to COMMENT.
+  allow_approve: false
+
+engine:
+  poll_interval: 2m
+  sweep_interval: 30s
+  max_concurrent_turns: 5
+  turn_timeout: 20m
+  turn_grace_period: 5m
+  lock_ttl: 25m
+  max_diff_bytes: 262144
+  dry_run: false
+
+repos:
+  - repo:
+      host: github.com
+      owner: gke-labs
+      name: example-repo
+    default_branch: main
+    trigger_label: overseer
+    min_number: 1
+    trusted_users:
+      - example-maintainer
+    allowed_labels:
+      - kind/bug
+      - kind/feature
+      - kind/cleanup
+    setup_commands:
+      - go mod download
+    branch_prefix: overseer/
+    use_fork: false
