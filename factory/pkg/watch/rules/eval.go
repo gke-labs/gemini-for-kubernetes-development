@@ -52,6 +52,9 @@ type Item struct {
 	// QuestionsOpen is that the issue's description still asks
 	// (When.Questions).
 	QuestionsOpen bool `json:",omitempty"`
+	// QuestionsAnswered is that it asked (its ## Questions section has a
+	// question) and every question is answered (When.Questions answered).
+	QuestionsAnswered bool `json:",omitempty"`
 
 	// PRs.
 	// GraphAssessRecipe is the recipe an issue graph's reconciler asked to
@@ -277,8 +280,19 @@ func (w When) holds(r *Rule, it Item, env Env, runs []PastRun) bool {
 			return false
 		}
 	}
-	if w.Questions != "" && (w.Questions == "open") != it.QuestionsOpen {
-		return false
+	switch w.Questions {
+	case "open":
+		if !it.QuestionsOpen {
+			return false
+		}
+	case "none":
+		if it.QuestionsOpen {
+			return false
+		}
+	case "answered":
+		if !it.QuestionsAnswered {
+			return false
+		}
 	}
 	if w.Plan != "" && !it.could(FactPlan) && (it.notRead(FactPlan) || w.Plan != orNone(it.Plan)) {
 		return false

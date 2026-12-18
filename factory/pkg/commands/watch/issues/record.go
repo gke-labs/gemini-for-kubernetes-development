@@ -57,6 +57,7 @@ func (s *Scanner) issueItemOf(issue *githubv39.Issue) rules.Item {
 		FanoutParent:      conventions.HasFanoutLabel(issue.Labels, s.cfg.TriggerLabel),
 		GraphParent:       conventions.HasGraphLabel(issue.Labels, s.cfg.TriggerLabel),
 		QuestionsOpen:     len(graph.OpenQuestions(issue.GetBody())) > 0,
+		QuestionsAnswered: graph.QuestionsAnswered(issue.GetBody()),
 	}
 }
 

@@ -231,8 +231,11 @@ func factOf(predicate string, it Item, env Env, runs []PastRun) string {
 		}
 		return "connected-pr " + orNone(it.ConnectedPR)
 	case "questions":
-		if it.QuestionsOpen {
+		switch {
+		case it.QuestionsOpen:
 			return "questions open"
+		case it.QuestionsAnswered:
+			return "questions answered"
 		}
 		return "questions none"
 	case "plan":

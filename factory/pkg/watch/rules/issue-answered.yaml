@@ -1,7 +1,10 @@
-# Every question of an issue's description answered (questions: none) on an
-# issue issue-asking labelled: the watcher takes {{trigger}}/needs-human
-# off. Not on a stopped issue - a graph step that asks (then: ask) carries
-# needs-human and the stop label until a maintainer routes it by hand.
+# Every question of an issue's description answered (questions: answered)
+# on an issue issue-asking labelled: the watcher takes {{trigger}}/needs-human
+# off. Only an issue that asked: one with no ## Questions section got
+# needs-human from someone else - an issue graph's assess on-fail on a
+# step's issue, a maintainer - and keeps it. Not on a stopped issue - a
+# graph step that asks (then: ask) carries needs-human and the stop label
+# until a maintainer routes it by hand.
 name: issue-answered
 description: Take needs-human off an issue whose description's questions are answered
 on: issue
@@ -10,6 +13,6 @@ when:
   labels:
     all: ["{{trigger}}", "{{trigger}}/needs-human"]
     none: ["{{trigger}}/stop", "{{trigger}}/planned"]
-  questions: none
+  questions: answered
 run:
   unlabel: ["{{trigger}}/needs-human"]

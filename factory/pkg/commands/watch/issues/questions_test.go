@@ -22,7 +22,8 @@ import (
 // An issue whose description still asks (a question in its ## Questions
 // with no box ticked) is not fixed: issue-asking labels it needs-human.
 // Once every question is answered, fix queues it and issue-answered takes
-// needs-human off, in the same pass.
+// needs-human off, in the same pass. An issue that never asked keeps a
+// needs-human someone else put there (an issue graph's assess on-fail).
 func TestQueueTasks_DeferredQuestions(t *testing.T) {
 	set, err := rules.Builtin()
 	if err != nil {
@@ -46,6 +47,7 @@ func TestQueueTasks_DeferredQuestions(t *testing.T) {
 		{"still asking", body(" "), []string{"factory"}, false, []string{"factory/needs-human"}, false},
 		{"answered", body("x"), []string{"factory", "factory/needs-human"}, true, nil, true},
 		{"no questions", "Add the archive reader.", []string{"factory"}, true, nil, false},
+		{"needs-human, never asked", "Add the archive reader.", []string{"factory", "factory/needs-human"}, true, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
