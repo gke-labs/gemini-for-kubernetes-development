@@ -503,17 +503,33 @@ func TestErrorMappingAndTrustAndAppTokenStub(t *testing.T) {
 		}
 	}
 
-	if got := p.resolveTrust("OVERSEER-BOT", "NONE"); got != domain.TrustBot {
+	if got := p.resolveTrustUser(&gh.User{Login: gh.Ptr("OVERSEER-BOT")}, "NONE"); got != domain.TrustBot {
 		t.Errorf("expected TrustBot, got %s", got)
 	}
-	if got := p.resolveTrust("u", "COLLABORATOR"); got != domain.TrustCollaborator {
+	if got := p.resolveTrustUser(&gh.User{Login: gh.Ptr("u")}, "COLLABORATOR"); got != domain.TrustCollaborator {
 		t.Errorf("expected TrustCollaborator, got %s", got)
 	}
-	if got := p.resolveTrust("trusted-alice", "COLLABORATOR"); got != domain.TrustMember {
+	if got := p.resolveTrustUser(&gh.User{Login: gh.Ptr("trusted-alice")}, "COLLABORATOR"); got != domain.TrustMember {
 		t.Errorf("expected TrustMember for trusted user, got %s", got)
 	}
-	if got := p.resolveTrust("stranger", "NONE"); got != domain.TrustExternal {
+	if got := p.resolveTrustUser(&gh.User{Login: gh.Ptr("stranger")}, "NONE"); got != domain.TrustExternal {
 		t.Errorf("expected TrustExternal, got %s", got)
+	}
+	if got := p.resolveTrustUser(&gh.User{Login: gh.Ptr("random-org-bot[bot]"), Type: gh.Ptr("Bot")}, "MEMBER"); got != domain.TrustExternal {
+		t.Errorf("expected TrustExternal for non-allowlisted org bot, got %s", got)
+	}
+	pm, err := New(Options{BotLogin: "watcher", PeerBots: []string{"coder-a"}, AllowlistedBots: []string{"reviewer-bot", "watcher"}})
+	if err != nil {
+		t.Fatalf("New peer bots: %v", err)
+	}
+	if got := pm.resolveTrustUser(&gh.User{Login: gh.Ptr("coder-a")}, "MEMBER"); got != domain.TrustBot {
+		t.Errorf("expected TrustBot for peer bot, got %s", got)
+	}
+	if got := pm.resolveTrustUser(&gh.User{Login: gh.Ptr("reviewer-bot"), Type: gh.Ptr("Bot")}, "NONE"); got != domain.TrustMember {
+		t.Errorf("expected TrustMember for allowlisted reviewer bot, got %s", got)
+	}
+	if got := pm.resolveTrustUser(&gh.User{Login: gh.Ptr("watcher")}, "NONE"); got != domain.TrustMember {
+		t.Errorf("expected TrustMember when watcher overlaps reviewer (allowlistedBots), got %s", got)
 	}
 
 	if _, err := NewAppTokenSource(AppConfig{AppID: 1, InstallationID: 2, PrivateKeyPath: "/tmp/key.pem"}); !errors.Is(err, ErrNotImplemented) {
@@ -594,7 +610,7 @@ func TestSummarizeReviewsTrustAndEmptyCommented(t *testing.T) {
 	app, cr, rev := p.summarizeReviews([]*gh.PullRequestReview{
 		mk(1, "stranger", "NONE", "APPROVED", "lgtm"),
 		mk(2, "stranger2", "FIRST_TIME_CONTRIBUTOR", "CHANGES_REQUESTED", "nope"),
-	}, "head1")
+	}, "head1", "coder-a")
 	if app || cr || rev {
 		t.Fatalf("expected untrusted reviews ignored, got app=%v cr=%v rev=%v", app, cr, rev)
 	}
@@ -602,7 +618,7 @@ func TestSummarizeReviewsTrustAndEmptyCommented(t *testing.T) {
 	// Empty COMMENTED by trusted reviewer does not mark reviewedAtHead.
 	app, cr, rev = p.summarizeReviews([]*gh.PullRequestReview{
 		mk(1, "alice", "MEMBER", "COMMENTED", "   "),
-	}, "head1")
+	}, "head1", "coder-a")
 	if app || cr || rev {
 		t.Fatalf("expected empty COMMENTED not to set reviewedAtHead, got app=%v cr=%v rev=%v", app, cr, rev)
 	}
@@ -610,17 +626,37 @@ func TestSummarizeReviewsTrustAndEmptyCommented(t *testing.T) {
 	// Non-empty COMMENTED by trusted reviewer sets reviewedAtHead.
 	app, cr, rev = p.summarizeReviews([]*gh.PullRequestReview{
 		mk(1, "alice", "MEMBER", "COMMENTED", "looks reasonable"),
-	}, "head1")
+	}, "head1", "coder-a")
 	if app || cr || !rev {
 		t.Fatalf("expected non-empty COMMENTED to set reviewedAtHead, got app=%v cr=%v rev=%v", app, cr, rev)
 	}
 
-	// TrustBot cannot set approved=true.
+	// TrustBot (self / peer / non-allowlisted bot) reviews are ignored.
 	app, cr, rev = p.summarizeReviews([]*gh.PullRequestReview{
 		mk(1, "overseer-bot", "OWNER", "APPROVED", "auto"),
-	}, "head1")
-	if app || cr || !rev {
-		t.Fatalf("expected TrustBot not to set approved, got app=%v cr=%v rev=%v", app, cr, rev)
+	}, "head1", "coder-a")
+	if app || cr || rev {
+		t.Fatalf("expected TrustBot review to be ignored, got app=%v cr=%v rev=%v", app, cr, rev)
+	}
+
+	// Allowlisted reviewer bot counts toward approved and reviewedAtHead.
+	prBot, err := New(Options{BotLogin: "watcher-bot", AllowlistedBots: []string{"reviewer-bot"}})
+	if err != nil {
+		t.Fatalf("New reviewer-bot: %v", err)
+	}
+	app, cr, rev = prBot.summarizeReviews([]*gh.PullRequestReview{
+		mk(2, "reviewer-bot", "NONE", "APPROVED", "lgtm"),
+	}, "head1", "coder-a")
+	if !app || cr || !rev {
+		t.Fatalf("expected allowlisted reviewer-bot to approve and mark reviewedAtHead, got app=%v cr=%v rev=%v", app, cr, rev)
+	}
+
+	// Self-review by PR author (e.g. single-bot coder == reviewer) is ignored.
+	app, cr, rev = prBot.summarizeReviews([]*gh.PullRequestReview{
+		mk(3, "reviewer-bot", "NONE", "COMMENTED", "downgraded request_changes"),
+	}, "head1", "reviewer-bot")
+	if app || cr || rev {
+		t.Fatalf("expected self-review by PR author to be ignored, got app=%v cr=%v rev=%v", app, cr, rev)
 	}
 }
 

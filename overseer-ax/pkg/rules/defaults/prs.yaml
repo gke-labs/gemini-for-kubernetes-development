@@ -46,9 +46,7 @@ rules:
     dedupe: head
     cooldown_fail: 30m
     give_up: 3
-    give_up_failed_only: true
     give_up_reset:
-      - head
       - pause
 
   - name: ready

@@ -22,8 +22,8 @@ make all        # go vet, go test -race ./..., and build bin/overseer-ax + bin/o
 
 ```bash
 cp config.example.yaml config.yaml
-# Edit config.yaml (only github.bot_login and repos[] are needed for --dry-run)
-export GITHUB_TOKEN=<your-github-token>
+# Edit config.yaml (configure bots, roles, and repos[]; token env vars are optional for -dry-run)
+export GITHUB_TOKEN_WATCHER=<your-github-token>
 GOWORK=off go run ./cmd/overseer-ax -config config.yaml -dry-run -once
 ```
 

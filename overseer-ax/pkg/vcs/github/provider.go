@@ -52,7 +52,8 @@ type Options struct {
 	BotLogin        string
 	BaseURL         string
 	TrustedUsers    []string
-	AllowlistedBots []string
+	AllowlistedBots []string // trusted bots whose reviews/comments are acted on (e.g. roles.reviewer)
+	PeerBots        []string // other managed bots (watcher/coder/agent) mapped to TrustBot
 	HTTPClient      *http.Client
 	CacheDir        string
 	UseFork         bool
@@ -66,6 +67,7 @@ type Provider struct {
 	botLogin        string
 	trustedUsers    map[string]struct{}
 	allowlistedBots map[string]struct{}
+	peerBots        map[string]struct{}
 	cacheDir        string
 	useFork         bool
 	forkOwner       string
@@ -124,6 +126,7 @@ func New(opts Options) (*Provider, error) {
 		botLogin:        opts.BotLogin,
 		trustedUsers:    toLowerSet(opts.TrustedUsers),
 		allowlistedBots: toLowerSet(opts.AllowlistedBots),
+		peerBots:        toLowerSet(opts.PeerBots),
 		cacheDir:        opts.CacheDir,
 		useFork:         opts.UseFork,
 		forkOwner:       opts.ForkOwner,
@@ -344,7 +347,7 @@ func (p *Provider) GetProposal(ctx context.Context, repo domain.RepoRef, id doma
 	if err != nil {
 		return domain.Proposal{}, err
 	}
-	conv.Approved, conv.ChangesRequested, conv.ReviewedAtHead = p.summarizeReviews(reviews, conv.HeadSHA)
+	conv.Approved, conv.ChangesRequested, conv.ReviewedAtHead = p.summarizeReviews(reviews, conv.HeadSHA, conv.Author)
 	return conv, nil
 }
 
@@ -365,7 +368,7 @@ func (p *Provider) listReviews(ctx context.Context, repo domain.RepoRef, num int
 	return all, nil
 }
 
-func (p *Provider) summarizeReviews(reviews []*gh.PullRequestReview, headSHA string) (approved, changesRequested, reviewedAtHead bool) {
+func (p *Provider) summarizeReviews(reviews []*gh.PullRequestReview, headSHA, prAuthor string) (approved, changesRequested, reviewedAtHead bool) {
 	if len(reviews) == 0 {
 		return false, false, false
 	}
@@ -393,19 +396,17 @@ func (p *Provider) summarizeReviews(reviews []*gh.PullRequestReview, headSHA str
 		}
 		login := r.GetUser().GetLogin()
 		reviewer := strings.ToLower(login)
-		if reviewer == "" {
+		if reviewer == "" || (prAuthor != "" && strings.EqualFold(reviewer, prAuthor)) {
 			continue
 		}
-		trust := p.resolveTrust(login, r.GetAuthorAssociation())
-		if !trust.IsTrusted() {
+		trust := p.resolveTrustUser(r.GetUser(), r.GetAuthorAssociation())
+		if !trust.IsTrusted() || trust == domain.TrustBot {
 			continue
 		}
 		switch state {
 		case "APPROVED":
 			reviewedAtHead = true
-			if trust != domain.TrustBot {
-				decisions[reviewer] = state
-			}
+			decisions[reviewer] = state
 		case "CHANGES_REQUESTED":
 			reviewedAtHead = true
 			decisions[reviewer] = state
@@ -451,7 +452,7 @@ func (p *Provider) ListComments(ctx context.Context, repo domain.RepoRef, id dom
 				Kind:      domain.CommentConversation,
 				Author:    login,
 				IsBot:     p.isBotUser(c.GetUser()),
-				Trust:     p.resolveTrust(login, c.GetAuthorAssociation()),
+				Trust:     p.resolveTrustUser(c.GetUser(), c.GetAuthorAssociation()),
 				Body:      c.GetBody(),
 				CreatedAt: c.GetCreatedAt().Time,
 			})
@@ -492,7 +493,7 @@ func (p *Provider) ListComments(ctx context.Context, repo domain.RepoRef, id dom
 				Kind:      domain.CommentInline,
 				Author:    login,
 				IsBot:     p.isBotUser(c.GetUser()),
-				Trust:     p.resolveTrust(login, c.GetAuthorAssociation()),
+				Trust:     p.resolveTrustUser(c.GetUser(), c.GetAuthorAssociation()),
 				Body:      c.GetBody(),
 				Path:      c.GetPath(),
 				Line:      line,
@@ -514,13 +515,18 @@ func (p *Provider) ListComments(ctx context.Context, repo domain.RepoRef, id dom
 		if r == nil || strings.TrimSpace(r.GetBody()) == "" {
 			continue
 		}
+		// Skip APPROVED review summaries (e.g. "LGTM") so approving a PR does not
+		// trigger a care-comments turn; inline review comments are fetched separately.
+		if strings.EqualFold(r.GetState(), "APPROVED") || strings.EqualFold(r.GetState(), "PENDING") {
+			continue
+		}
 		login := r.GetUser().GetLogin()
 		out = append(out, domain.Comment{
 			ID:        domain.CommentID(fmt.Sprintf("rv:%d", r.GetID())),
 			Kind:      domain.CommentReviewSummary,
 			Author:    login,
 			IsBot:     p.isBotUser(r.GetUser()),
-			Trust:     p.resolveTrust(login, r.GetAuthorAssociation()),
+			Trust:     p.resolveTrustUser(r.GetUser(), r.GetAuthorAssociation()),
 			Body:      r.GetBody(),
 			CreatedAt: r.GetSubmittedAt().Time,
 		})
@@ -865,7 +871,7 @@ func (p *Provider) toIssue(iss *gh.Issue) domain.Issue {
 		State:       iss.GetState(),
 		URL:         iss.GetHTMLURL(),
 		Author:      login,
-		AuthorTrust: p.resolveTrust(login, iss.GetAuthorAssociation()),
+		AuthorTrust: p.resolveTrustUser(iss.GetUser(), iss.GetAuthorAssociation()),
 		Labels:      extractLabels(iss.Labels),
 		Assignees:   extractLogins(iss.Assignees),
 		UpdatedAt:   iss.GetUpdatedAt().Time,
@@ -894,7 +900,7 @@ func (p *Provider) toProposal(pr *gh.PullRequest) domain.Proposal {
 		URL:              pr.GetHTMLURL(),
 		Draft:            pr.GetDraft(),
 		Author:           login,
-		AuthorTrust:      p.resolveTrust(login, pr.GetAuthorAssociation()),
+		AuthorTrust:      p.resolveTrustUser(pr.GetUser(), pr.GetAuthorAssociation()),
 		Labels:           extractLabels(pr.Labels),
 		Assignees:        extractLogins(pr.Assignees),
 		BaseBranch:       pr.GetBase().GetRef(),
@@ -908,22 +914,35 @@ func (p *Provider) toProposal(pr *gh.PullRequest) domain.Proposal {
 	}
 }
 
-func (p *Provider) resolveTrust(login, association string) domain.TrustLevel {
+func (p *Provider) resolveTrustUser(u *gh.User, association string) domain.TrustLevel {
+	login := u.GetLogin()
+	ll := strings.ToLower(login)
+	// Non-reviewer peer bots (watcher/coder/agent) stay TrustBot even if also
+	// listed in github.allowlisted_bots.
+	if _, ok := p.peerBots[ll]; ok {
+		return domain.TrustBot
+	}
+	// Check allowlistedBots before p.botLogin so overlapping watcher == reviewer
+	// (or single-bot) configs still trust their own reviews/comments.
+	if _, ok := p.allowlistedBots[ll]; ok {
+		return domain.TrustMember
+	}
 	if p.botLogin != "" && strings.EqualFold(login, p.botLogin) {
 		return domain.TrustBot
+	}
+	// Non-allowlisted GitHub Bot accounts are untrusted so they cannot bypass
+	// trusted_author: true on issue rules.
+	if u != nil && (strings.EqualFold(u.GetType(), "Bot") || strings.HasSuffix(ll, "[bot]")) {
+		return domain.TrustExternal
 	}
 	assoc := strings.ToUpper(association)
 	if assoc == "OWNER" {
 		return domain.TrustOwner
 	}
-	ll := strings.ToLower(login)
 	if assoc == "MEMBER" {
 		return domain.TrustMember
 	}
 	if _, ok := p.trustedUsers[ll]; ok {
-		return domain.TrustMember
-	}
-	if _, ok := p.allowlistedBots[ll]; ok {
 		return domain.TrustMember
 	}
 	if assoc == "COLLABORATOR" {

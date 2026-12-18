@@ -29,21 +29,44 @@ import (
 
 // Config is the top-level YAML configuration for overseer-ax.
 type Config struct {
-	StorePath string       `yaml:"store_path"`
-	GitHub    GitHubConfig `yaml:"github"`
-	AX        AXConfig     `yaml:"ax"`
-	Agent     AgentConfig  `yaml:"agent"`
-	Engine    EngineConfig `yaml:"engine"`
-	Repos     []RepoConfig `yaml:"repos"`
+	StorePath string               `yaml:"store_path"`
+	GitHub    GitHubConfig         `yaml:"github"`
+	Bots      map[string]BotConfig `yaml:"bots"`
+	Roles     RoleConfig           `yaml:"roles"`
+	AX        AXConfig             `yaml:"ax"`
+	Agent     AgentConfig          `yaml:"agent"`
+	Engine    EngineConfig         `yaml:"engine"`
+	Repos     []RepoConfig         `yaml:"repos"`
 }
 
-// GitHubConfig selects the GitHub authentication and client settings.
-type GitHubConfig struct {
-	// TokenEnv names the env var holding a PAT (default: "GITHUB_TOKEN").
+// BotConfig configures a single bot identity (credentials, commit author, and fork).
+type BotConfig struct {
+	// TokenEnv names the env var holding the bot's PAT (e.g. "GITHUB_TOKEN_WATCHER").
 	// Switching to a GitHub App later adds app_id/installation_id/private_key_path
 	// behind the same vcs.TokenSource interface.
-	TokenEnv       string   `yaml:"token_env"`
-	BotLogin       string   `yaml:"bot_login"`
+	TokenEnv  string    `yaml:"token_env"`
+	Git       GitConfig `yaml:"git"`
+	ForkOwner string    `yaml:"fork_owner"` // optional; defaults to the bot login when repo.use_fork is true
+}
+
+// RoleConfig assigns configured bot logins to functional pools (matching upstream Overseer).
+type RoleConfig struct {
+	Watcher  []string `yaml:"watcher"`  // required (>= 1): polls repos, posts lifecycle comments, manages labels
+	Coder    []string `yaml:"coder"`    // required (>= 1): implements fixes, pushes branches, opens PRs, replies to feedback
+	Reviewer []string `yaml:"reviewer"` // optional: submits automated PR reviews (omitting skips review turns)
+	Agent    []string `yaml:"agent"`    // optional: runs triage/plan (defaults to watcher when omitted)
+}
+
+// GitConfig configures commit author/committer identity inside agent sandboxes.
+// Both fields are optional; when user_email is set without user_name, user_name
+// defaults to the bot's login.
+type GitConfig struct {
+	UserName  string `yaml:"user_name"`
+	UserEmail string `yaml:"user_email"`
+}
+
+// GitHubConfig selects shared GitHub client settings across all bots.
+type GitHubConfig struct {
 	BaseURL        string   `yaml:"base_url"` // optional for GitHub Enterprise / tests
 	CacheDir       string   `yaml:"cache_dir"`
 	AllowlistedBot []string `yaml:"allowlisted_bots"`
@@ -98,7 +121,6 @@ type RepoConfig struct {
 	SetupCommands []string       `yaml:"setup_commands"` // e.g. ["go mod download"]
 	BranchPrefix  string         `yaml:"branch_prefix"`  // default "overseer/"
 	UseFork       bool           `yaml:"use_fork"`
-	ForkOwner     string         `yaml:"fork_owner"`
 	GitCacheDir   string         `yaml:"git_cache_dir"` // local bare repo cache for bundle pushes
 }
 
@@ -125,8 +147,16 @@ func (c *Config) applyDefaults() {
 	if c.StorePath == "" {
 		c.StorePath = "overseer-ax.db"
 	}
-	if c.GitHub.TokenEnv == "" {
-		c.GitHub.TokenEnv = "GITHUB_TOKEN"
+	for login, bot := range c.Bots {
+		bot.TokenEnv = strings.TrimSpace(bot.TokenEnv)
+		bot.ForkOwner = strings.TrimSpace(bot.ForkOwner)
+		if strings.TrimSpace(bot.Git.UserEmail) != "" && strings.TrimSpace(bot.Git.UserName) == "" && !strings.ContainsAny(bot.Git.UserName, "\r\n\x00") {
+			bot.Git.UserName = strings.TrimSpace(login)
+		}
+		if bot.ForkOwner == "" {
+			bot.ForkOwner = strings.TrimSpace(login)
+		}
+		c.Bots[login] = bot
 	}
 	if c.AX.Atespace == "" {
 		c.AX.Atespace = "default"
@@ -178,8 +208,8 @@ func (c *Config) applyDefaults() {
 }
 
 func (c *Config) Validate() error {
-	if strings.TrimSpace(c.GitHub.BotLogin) == "" {
-		return fmt.Errorf("github.bot_login is required")
+	if err := validateBotsAndRoles(c.Bots, c.Roles); err != nil {
+		return err
 	}
 	if c.AX.UseActorJWT {
 		return fmt.Errorf("ax.use_actor_jwt is not yet supported until ActorJWTVerifier is wired")
@@ -200,9 +230,6 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("duplicate repo %s", key)
 		}
 		seenRepos[key] = true
-		if r.UseFork && r.ForkOwner == "" {
-			return fmt.Errorf("repo %s: fork_owner is required when use_fork is true", r.Repo)
-		}
 	}
 	if c.Engine.PollInterval <= 0 {
 		return fmt.Errorf("engine.poll_interval must be > 0")
@@ -227,6 +254,61 @@ func (c *Config) Validate() error {
 	}
 	if c.Engine.MaxDiffBytes < 0 {
 		return fmt.Errorf("engine.max_diff_bytes must be >= 0")
+	}
+	return nil
+}
+
+func validateBotsAndRoles(bots map[string]BotConfig, roles RoleConfig) error {
+	if len(bots) == 0 {
+		return fmt.Errorf("bots: at least one bot is required")
+	}
+	seenLower := make(map[string]string, len(bots))
+	for login, bot := range bots {
+		if strings.TrimSpace(login) == "" {
+			return fmt.Errorf("bots: bot login must not be empty")
+		}
+		ll := strings.ToLower(login)
+		if prev, dup := seenLower[ll]; dup {
+			return fmt.Errorf("bots: duplicate bot login %q and %q", prev, login)
+		}
+		seenLower[ll] = login
+		if strings.TrimSpace(bot.TokenEnv) == "" {
+			return fmt.Errorf("bots.%s.token_env is required", login)
+		}
+		if err := validateGitConfig(login, bot.Git); err != nil {
+			return err
+		}
+	}
+	if len(roles.Watcher) == 0 {
+		return fmt.Errorf("roles.watcher: at least one bot is required")
+	}
+	if len(roles.Coder) == 0 {
+		return fmt.Errorf("roles.coder: at least one bot is required")
+	}
+	for roleName, pool := range map[string][]string{
+		"watcher":  roles.Watcher,
+		"coder":    roles.Coder,
+		"reviewer": roles.Reviewer,
+		"agent":    roles.Agent,
+	} {
+		for _, login := range pool {
+			if _, ok := bots[login]; !ok {
+				return fmt.Errorf("roles.%s references unknown bot %q (must be defined under bots)", roleName, login)
+			}
+		}
+	}
+	return nil
+}
+
+func validateGitConfig(login string, g GitConfig) error {
+	if strings.ContainsAny(g.UserName, "\r\n\x00") {
+		return fmt.Errorf("bots.%s.git.user_name must not contain control characters", login)
+	}
+	if strings.ContainsAny(g.UserEmail, "\r\n\x00") {
+		return fmt.Errorf("bots.%s.git.user_email must not contain control characters", login)
+	}
+	if strings.TrimSpace(g.UserName) != "" && strings.TrimSpace(g.UserEmail) == "" {
+		return fmt.Errorf("bots.%s.git.user_email is required when git.user_name is set", login)
 	}
 	return nil
 }

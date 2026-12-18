@@ -1,10 +1,31 @@
 store_path: /var/lib/overseer-ax/state.db
 
 github:
-  # Fine-grained PAT env var (default: GITHUB_TOKEN).
-  # Swap to a GitHub App by implementing vcs.TokenSource (see pkg/vcs/github/auth.go).
-  token_env: GITHUB_TOKEN
-  bot_login: my-overseer-bot
+  # Optional shared forge-level settings across all bots:
+  # base_url: https://github.example.com/api/v3
+  allowlisted_bots: []
+
+# Named bot identities. Each bot gets its own PAT env var (kept strictly on the
+# controller; zero GitHub write creds ever enter AX sandboxes) and optional git
+# commit identity (useful for CLA checks; user_name defaults to the bot login).
+bots:
+  my-watcher-bot:
+    token_env: GITHUB_TOKEN_WATCHER
+  my-coder-bot:
+    token_env: GITHUB_TOKEN_CODER
+    git:
+      user_name: my-coder-bot
+      user_email: my-coder-bot@users.noreply.github.com
+    # fork_owner defaults to the bot login when repo.use_fork is true.
+  my-reviewer-bot:
+    token_env: GITHUB_TOKEN_REVIEWER
+
+# Role pools (for a single-bot test cluster, list the same bot in watcher and coder).
+roles:
+  watcher: [my-watcher-bot]   # required (>= 1): polls repos, manages labels
+  coder: [my-coder-bot]       # required (>= 1): fixes issues, opens PRs, handles feedback
+  reviewer: [my-reviewer-bot] # optional: submits automated PR reviews (omitting skips review turns)
+  # agent: [my-watcher-bot]   # optional: runs triage/plan (defaults to watcher)
 
 ax:
   server_addr: ax-server.ax-system.svc.cluster.local:8080

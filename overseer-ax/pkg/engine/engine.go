@@ -52,8 +52,8 @@ type TurnRegistrar interface {
 // Options configures an Engine instance.
 type Options struct {
 	Config    *config.Config
-	Providers map[string]vcs.Provider // keyed by RepoRef.String()
-	Executor  runtime.Executor        // may be nil when DryRun is true
+	Providers map[string]map[string]vcs.Provider // keyed by RepoRef.String() -> botLogin -> Provider
+	Executor  runtime.Executor                   // may be nil when DryRun is true
 	Store     store.Store
 	Rules     *rules.Set
 	Registrar TurnRegistrar // optional
@@ -72,7 +72,7 @@ type turnLockEntry struct {
 // application, and orphan-sweep loops.
 type Engine struct {
 	cfg         *config.Config
-	providers   map[string]vcs.Provider
+	providers   map[string]map[string]vcs.Provider
 	reposByKey  map[string]config.RepoConfig
 	exec        runtime.Executor
 	store       store.Store
@@ -108,11 +108,30 @@ func New(opts Options) (*Engine, error) {
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
+	if len(opts.Config.Roles.Watcher) == 0 {
+		return nil, fmt.Errorf("engine: roles.watcher must contain at least one bot")
+	}
+	if len(opts.Config.Roles.Coder) == 0 {
+		return nil, fmt.Errorf("engine: roles.coder must contain at least one bot")
+	}
 	reposByKey := make(map[string]config.RepoConfig, len(opts.Config.Repos))
 	for _, r := range opts.Config.Repos {
 		key := r.Repo.String()
-		if _, ok := opts.Providers[key]; !ok {
-			return nil, fmt.Errorf("engine: missing vcs provider for repo %s", key)
+		byBot, ok := opts.Providers[key]
+		if !ok {
+			return nil, fmt.Errorf("engine: missing vcs providers for repo %s", key)
+		}
+		for _, pool := range [][]string{
+			opts.Config.Roles.Watcher,
+			opts.Config.Roles.Coder,
+			opts.Config.Roles.Reviewer,
+			opts.Config.Roles.Agent,
+		} {
+			for _, login := range pool {
+				if _, ok := byBot[login]; !ok {
+					return nil, fmt.Errorf("engine: missing vcs provider for repo %s bot %q", key, login)
+				}
+			}
 		}
 		reposByKey[key] = r
 	}
@@ -189,12 +208,112 @@ func (e *Engine) PollOnce(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		prov := e.providers[rc.Repo.String()]
+		prov := e.watcherProvider(rc.Repo.String())
 		if err := e.pollRepo(ctx, rc, prov); err != nil {
 			e.logger.Error("poll repo failed", "repo", rc.Repo, "err", err)
 		}
 	}
 	return nil
+}
+
+func (e *Engine) watcherProvider(repoKey string) vcs.Provider {
+	return e.providers[repoKey][e.cfg.Roles.Watcher[0]]
+}
+
+func (e *Engine) providerForBot(repoKey, botLogin string) (vcs.Provider, error) {
+	if strings.TrimSpace(botLogin) == "" {
+		return nil, fmt.Errorf("turn is missing bot_login for repo %s", repoKey)
+	}
+	byBot, ok := e.providers[repoKey]
+	if !ok {
+		return nil, fmt.Errorf("unknown repo %s", repoKey)
+	}
+	p, ok := byBot[botLogin]
+	if !ok {
+		return nil, fmt.Errorf("unknown bot %q for repo %s", botLogin, repoKey)
+	}
+	return p, nil
+}
+
+func (e *Engine) agentPool() []string {
+	if len(e.cfg.Roles.Agent) > 0 {
+		return e.cfg.Roles.Agent
+	}
+	return e.cfg.Roles.Watcher
+}
+
+func (e *Engine) nonReviewerBotLogins(extra ...string) []string {
+	reviewers := make(map[string]bool, len(e.cfg.Roles.Reviewer))
+	for _, r := range e.cfg.Roles.Reviewer {
+		reviewers[strings.ToLower(r)] = true
+	}
+	seen := make(map[string]bool)
+	var out []string
+	add := func(list []string, force bool) {
+		for _, login := range list {
+			ll := strings.ToLower(login)
+			if ll == "" || seen[ll] || (!force && reviewers[ll]) {
+				continue
+			}
+			seen[ll] = true
+			out = append(out, login)
+		}
+	}
+	add(e.cfg.Roles.Watcher, false)
+	add(e.cfg.Roles.Coder, false)
+	add(e.cfg.Roles.Agent, false)
+	add(extra, true)
+	return out
+}
+
+func pickLeastLoaded(pool []string, active []domain.Turn, exclude string) string {
+	counts := make(map[string]int, len(pool))
+	for _, t := range active {
+		counts[strings.ToLower(t.BotLogin)]++
+	}
+	best := ""
+	bestCount := 0
+	for _, login := range pool {
+		if exclude != "" && strings.EqualFold(login, exclude) {
+			continue
+		}
+		c := counts[strings.ToLower(login)]
+		if best == "" || c < bestCount {
+			best = login
+			bestCount = c
+		}
+	}
+	if best == "" && len(pool) > 0 {
+		return pool[0]
+	}
+	return best
+}
+
+func (e *Engine) pickBot(kind domain.TurnKind, active []domain.Turn, prAuthor string) (string, bool) {
+	switch kind {
+	case domain.TurnTriage:
+		return pickLeastLoaded(e.agentPool(), active, ""), true
+	case domain.TurnPlan:
+		// Pin plan turns to a single agent bot so UpsertKeyedComment edits one
+		// comment in place instead of creating duplicates across agent bots.
+		return e.agentPool()[0], true
+	case domain.TurnImplement, domain.TurnFix:
+		return pickLeastLoaded(e.cfg.Roles.Coder, active, ""), true
+	case domain.TurnCareComments, domain.TurnCareRebase, domain.TurnCareCI:
+		for _, c := range e.cfg.Roles.Coder {
+			if strings.EqualFold(c, prAuthor) {
+				return c, true
+			}
+		}
+		return e.cfg.Roles.Coder[0], true
+	case domain.TurnReview:
+		if len(e.cfg.Roles.Reviewer) == 0 {
+			return "", false
+		}
+		return pickLeastLoaded(e.cfg.Roles.Reviewer, active, prAuthor), true
+	default:
+		return e.cfg.Roles.Watcher[0], true
+	}
 }
 
 func (e *Engine) pollRepo(ctx context.Context, rc config.RepoConfig, prov vcs.Provider) error {
@@ -214,12 +333,22 @@ func (e *Engine) pollRepo(ctx context.Context, rc config.RepoConfig, prov vcs.Pr
 		}
 	}
 
-	prs, err := prov.ListProposals(ctx, rc.Repo, vcs.ListFilter{
-		State:  "open",
-		Author: prov.BotIdentity(),
-	})
-	if err != nil {
-		return fmt.Errorf("list proposals: %w", err)
+	seenPRs := make(map[domain.ItemID]bool)
+	var prs []domain.Proposal
+	for _, coder := range e.cfg.Roles.Coder {
+		batch, err := prov.ListProposals(ctx, rc.Repo, vcs.ListFilter{
+			State:  "open",
+			Author: coder,
+		})
+		if err != nil {
+			return fmt.Errorf("list proposals for %s: %w", coder, err)
+		}
+		for _, pr := range batch {
+			if !seenPRs[pr.ID] {
+				seenPRs[pr.ID] = true
+				prs = append(prs, pr)
+			}
+		}
 	}
 	for i := range prs {
 		pr := prs[i]
@@ -325,6 +454,8 @@ func (e *Engine) buildProposalEval(ctx context.Context, rc config.RepoConfig, pr
 		Proposal:           &pr,
 		TriggerLabel:       rc.TriggerLabel,
 		BotLogin:           prov.BotIdentity(),
+		CoderLogins:        e.cfg.Roles.Coder,
+		IgnoreAuthors:      e.nonReviewerBotLogins(pr.Author),
 		MinNumber:          rc.MinNumber,
 		Comments:           comments,
 		AckedComments:      acked,
@@ -407,6 +538,7 @@ func (e *Engine) executeDecision(
 		if body == "" {
 			body = fmt.Sprintf("Stopping automated attempts on rule `%s`: %s. Remove `%s/stop` to retry.", dec.RuleName, dec.Reason, rc.TriggerLabel)
 		}
+		body += "\n\n<!-- overseer:ignore -->"
 		_, err := prov.PostComment(ctx, rc.Repo, id, body)
 		return err
 
@@ -452,6 +584,11 @@ func (e *Engine) dispatch(
 		return nil
 	}
 
+	if dec.TurnKind == domain.TurnReview && len(e.cfg.Roles.Reviewer) == 0 {
+		e.logger.Info("skipping dispatch: no reviewer bot configured", "repo", rc.Repo, "kind", kind, "id", id)
+		return nil
+	}
+
 	turnID := uuid.NewString()[:12]
 	acquired, err := e.store.TryAcquireLock(ctx, rc.Repo, kind, id, turnID, e.cfg.Engine.LockTTL)
 	if err != nil {
@@ -484,6 +621,10 @@ func (e *Engine) dispatch(
 		return nil
 	}
 	iss, pr, in, dec = freshIss, freshPR, freshIn, freshDec
+	if dec.TurnKind == domain.TurnReview && len(e.cfg.Roles.Reviewer) == 0 {
+		e.logger.Info("skipping dispatch: no reviewer bot configured", "repo", rc.Repo, "kind", kind, "id", id)
+		return nil
+	}
 
 	// Build prompt with prior session summaries and optional plan/diff.
 	sessionID := domain.SessionKey(rc.Repo, kind, id)
@@ -513,7 +654,7 @@ func (e *Engine) dispatch(
 			return fmt.Errorf("list comments: %w", err)
 		}
 		renderIn.Comments = comments
-		renderIn.PlanComment = findKeyedComment(comments, planCommentKey, prov.BotIdentity())
+		renderIn.PlanComment = findKeyedComment(comments, planCommentKey, e.agentPool())
 	}
 	if pr != nil && (dec.TurnKind == domain.TurnReview || dec.TurnKind == domain.TurnCareComments || dec.TurnKind == domain.TurnCareCI) {
 		diff, err := prov.GetDiff(ctx, rc.Repo, pr.ID, e.cfg.Engine.MaxDiffBytes)
@@ -541,6 +682,17 @@ func (e *Engine) dispatch(
 		return fmt.Errorf("ensure workspace: %w", err)
 	}
 
+	var prAuthor string
+	if pr != nil {
+		prAuthor = pr.Author
+	}
+	botLogin, ok := e.pickBot(dec.TurnKind, active, prAuthor)
+	if !ok {
+		e.logger.Info("skipping dispatch: no bot configured for turn kind", "repo", rc.Repo, "kind", kind, "id", id, "turn_kind", dec.TurnKind)
+		return nil
+	}
+	botCfg := e.cfg.Bots[botLogin]
+
 	now := e.nowFn()
 	turn := domain.Turn{
 		ID:            turnID,
@@ -551,6 +703,7 @@ func (e *Engine) dispatch(
 		RuleName:      dec.RuleName,
 		Kind:          dec.TurnKind,
 		Access:        dec.Access,
+		BotLogin:      botLogin,
 		State:         domain.TurnQueued,
 		BaseBranch:    rc.DefaultBranch,
 		Attempt:       len(in.RunsByRule[dec.RuleName]) + 1,
@@ -567,6 +720,8 @@ func (e *Engine) dispatch(
 		Prompt:         promptText,
 		TimeoutSeconds: int(e.cfg.Engine.TurnTimeout.Seconds()),
 		AgentCommand:   e.cfg.Agent.Command,
+		GitUserName:    strings.TrimSpace(botCfg.Git.UserName),
+		GitUserEmail:   strings.TrimSpace(botCfg.Git.UserEmail),
 	}
 
 	if iss != nil {
@@ -698,7 +853,7 @@ func (e *Engine) HandleResult(ctx context.Context, payload domain.ResultPayload)
 	if !ok {
 		return fmt.Errorf("unknown repo %s for turn %s", turn.Repo, turn.ID)
 	}
-	prov := e.providers[turn.Repo.String()]
+	watcherProv := e.watcherProvider(turn.Repo.String())
 
 	inputHeadSHA := turn.HeadSHA
 	now := e.nowFn()
@@ -713,7 +868,12 @@ func (e *Engine) HandleResult(ctx context.Context, payload domain.ResultPayload)
 
 	// Apply structured output on success (enforcing read_only vs read_write privilege boundary).
 	if turn.State == domain.TurnSucceeded {
-		if err := e.applyOutput(ctx, rc, prov, &turn, payload); err != nil {
+		turnProv, err := e.providerForBot(turn.Repo.String(), turn.BotLogin)
+		if err != nil {
+			e.logger.Error("resolve bot provider failed", "turn_id", turn.ID, "err", err)
+			turn.State = domain.TurnFailed
+			turn.Error = err.Error()
+		} else if err := e.applyOutput(ctx, rc, turnProv, watcherProv, &turn, payload); err != nil {
 			e.logger.Error("apply output failed", "turn_id", turn.ID, "err", err)
 			turn.State = domain.TurnFailed
 			turn.Error = err.Error()
@@ -725,14 +885,14 @@ func (e *Engine) HandleResult(ctx context.Context, payload domain.ResultPayload)
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
 
-	// Apply rule lifecycle label hooks (on-success add, on-end remove).
+	// Apply rule lifecycle label hooks (on-success add, on-end remove) using watcher.
 	if rule := e.findRule(turn.ItemKind, turn.RuleName); rule != nil {
 		var add, remove []string
 		if turn.State == domain.TurnSucceeded {
 			add = expandLabels(rule.OnSuccessAddLabels, rc.TriggerLabel)
 		}
 		remove = expandLabels(rule.OnEndRemoveLabels, rc.TriggerLabel)
-		if err := e.applyLabels(cleanupCtx, prov, rc.Repo, turn.ItemID, add, remove); err != nil {
+		if err := e.applyLabels(cleanupCtx, watcherProv, rc.Repo, turn.ItemID, add, remove); err != nil {
 			e.logger.Error("apply rule hook labels failed", "turn_id", turn.ID, "err", err)
 		}
 	}
@@ -764,7 +924,7 @@ func (e *Engine) HandleResult(ctx context.Context, payload domain.ResultPayload)
 	return nil
 }
 
-func (e *Engine) applyOutput(ctx context.Context, rc config.RepoConfig, prov vcs.Provider, turn *domain.Turn, payload domain.ResultPayload) error {
+func (e *Engine) applyOutput(ctx context.Context, rc config.RepoConfig, prov, labelProv vcs.Provider, turn *domain.Turn, payload domain.ResultPayload) error {
 	// Strict privilege boundary: read-only turns may NEVER push code changes.
 	if turn.Access != domain.AccessReadWrite && (payload.HasChanges || payload.BundleBase64 != "") {
 		return fmt.Errorf("privilege violation: read-only turn %s (%s) returned git changes", turn.ID, turn.Kind)
@@ -794,7 +954,7 @@ func (e *Engine) applyOutput(ctx context.Context, rc config.RepoConfig, prov vcs
 		if out.NeedsHuman {
 			labels = append(labels, rc.TriggerLabel+"/needs-human")
 		}
-		return e.applyLabels(ctx, prov, rc.Repo, turn.ItemID, labels, nil)
+		return e.applyLabels(ctx, labelProv, rc.Repo, turn.ItemID, labels, nil)
 
 	case domain.TurnPlan:
 		var out domain.PlanOutput
@@ -818,7 +978,7 @@ func (e *Engine) applyOutput(ctx context.Context, rc config.RepoConfig, prov vcs
 			return err
 		}
 		if len(out.Questions) > 0 {
-			return e.applyLabels(ctx, prov, rc.Repo, turn.ItemID, []string{rc.TriggerLabel + "/needs-human"}, nil)
+			return e.applyLabels(ctx, labelProv, rc.Repo, turn.ItemID, []string{rc.TriggerLabel + "/needs-human"}, nil)
 		}
 		return nil
 
@@ -834,7 +994,7 @@ func (e *Engine) applyOutput(ctx context.Context, rc config.RepoConfig, prov vcs
 			if _, err := prov.PostComment(ctx, rc.Repo, turn.ItemID, fmt.Sprintf("Blocked while running `%s`: %s", turn.RuleName, out.BlockedReason)); err != nil {
 				return err
 			}
-			if err := e.applyLabels(ctx, prov, rc.Repo, turn.ItemID, []string{rc.TriggerLabel + "/needs-human", rc.TriggerLabel + "/stop"}, nil); err != nil {
+			if err := e.applyLabels(ctx, labelProv, rc.Repo, turn.ItemID, []string{rc.TriggerLabel + "/needs-human", rc.TriggerLabel + "/stop"}, nil); err != nil {
 				return err
 			}
 			if err := e.store.SetStoppedSeen(ctx, rc.Repo, turn.ItemKind, turn.ItemID, true); err != nil {
@@ -850,8 +1010,15 @@ func (e *Engine) applyOutput(ctx context.Context, rc config.RepoConfig, prov vcs
 				return fmt.Errorf("decode git bundle: %w", err)
 			}
 			remoteURL := prov.CloneURL(rc.Repo)
-			if rc.UseFork && rc.ForkOwner != "" {
-				remoteURL = prov.CloneURL(domain.RepoRef{Host: rc.Repo.Host, Owner: rc.ForkOwner, Name: rc.Repo.Name})
+			if rc.UseFork {
+				forkOwner := strings.TrimSpace(e.cfg.Bots[turn.BotLogin].ForkOwner)
+				if forkOwner == "" {
+					forkOwner = strings.TrimSpace(turn.BotLogin)
+				}
+				if forkOwner == "" {
+					return fmt.Errorf("use_fork is true but fork_owner is empty for turn %s", turn.ID)
+				}
+				remoteURL = prov.CloneURL(domain.RepoRef{Host: rc.Repo.Host, Owner: forkOwner, Name: rc.Repo.Name})
 			}
 			newSHA, err := prov.PushBundle(ctx, vcs.PushBundleReq{
 				Repo:            rc.Repo,
@@ -949,24 +1116,29 @@ func (e *Engine) applyOutput(ctx context.Context, rc config.RepoConfig, prov vcs
 		default:
 			return fmt.Errorf("invalid review verdict %q", out.Verdict)
 		}
+		origVerdict := verdict
 		if verdict == domain.VerdictApprove && !e.cfg.Agent.AllowApprove {
 			verdict = domain.VerdictComment
 		}
-		if verdict == domain.VerdictRequestChanges {
+		if verdict == domain.VerdictRequestChanges || verdict == domain.VerdictApprove {
 			pr, err := prov.GetProposal(ctx, rc.Repo, turn.ItemID)
 			if err != nil {
 				return fmt.Errorf("get proposal for self-review check: %w", err)
 			}
 			if botLogin := prov.BotIdentity(); botLogin != "" && strings.EqualFold(pr.Author, botLogin) {
-				e.logger.Info("downgrading self-authored PR review verdict from request_changes to comment", "turn_id", turn.ID, "repo", rc.Repo, "pr", turn.ItemID, "author", pr.Author)
+				e.logger.Info("downgrading self-authored PR review verdict to comment", "turn_id", turn.ID, "repo", rc.Repo, "pr", turn.ItemID, "author", pr.Author, "verdict", verdict)
 				verdict = domain.VerdictComment
 			}
+		}
+		summary := out.Summary
+		if origVerdict == domain.VerdictApprove && verdict == domain.VerdictComment && len(out.InlineComments) == 0 && strings.TrimSpace(summary) != "" {
+			summary += "\n\n<!-- overseer:ignore -->"
 		}
 		turn.Summary = out.Summary
 		return prov.SubmitReview(ctx, rc.Repo, turn.ItemID, vcs.ReviewSubmission{
 			HeadSHA:        turn.HeadSHA,
 			Verdict:        verdict,
-			Summary:        out.Summary,
+			Summary:        summary,
 			InlineComments: out.InlineComments,
 		})
 
@@ -1091,14 +1263,16 @@ func expandLabels(labels []string, trigger string) []string {
 	return out
 }
 
-func findKeyedComment(comments []domain.Comment, key, botLogin string) string {
-	if botLogin == "" {
+func findKeyedComment(comments []domain.Comment, key string, allowedAuthors []string) string {
+	if len(allowedAuthors) == 0 {
 		return ""
 	}
 	marker := fmt.Sprintf("<!-- overseer:key=%s -->", key)
 	for i := len(comments) - 1; i >= 0; i-- {
-		if strings.EqualFold(comments[i].Author, botLogin) && strings.Contains(comments[i].Body, marker) {
-			return comments[i].Body
+		for _, author := range allowedAuthors {
+			if author != "" && strings.EqualFold(comments[i].Author, author) && strings.Contains(comments[i].Body, marker) {
+				return comments[i].Body
+			}
 		}
 	}
 	return ""

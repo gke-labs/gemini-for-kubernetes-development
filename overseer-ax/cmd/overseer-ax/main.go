@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -79,30 +80,59 @@ func run() error {
 		return fmt.Errorf("load rules: %w", err)
 	}
 
-	var tokenSrc vcs.TokenSource
-	if tok := os.Getenv(cfg.GitHub.TokenEnv); tok != "" {
-		tokenSrc = vcs.StaticTokenSource{Value: tok}
+	// Build token sources for all configured bots.
+	tokenSources := make(map[string]vcs.TokenSource, len(cfg.Bots))
+	for login, bot := range cfg.Bots {
+		tok := os.Getenv(bot.TokenEnv)
+		if tok == "" {
+			if !cfg.Engine.DryRun {
+				return fmt.Errorf("env var %s (for bot %q) is required when dry_run is false", bot.TokenEnv, login)
+			}
+			continue
+		}
+		tokenSources[login] = vcs.StaticTokenSource{Value: tok}
 	}
 
-	providers := make(map[string]vcs.Provider, len(cfg.Repos))
+	// Reviewer bots are trusted so their reviews and comments drive PR convergence;
+	// all other configured bots are treated as peer bots (TrustBot) so they are ignored as feedback.
+	allowlistedBots := make([]string, 0, len(cfg.GitHub.AllowlistedBot)+len(cfg.Roles.Reviewer))
+	allowlistedBots = append(allowlistedBots, cfg.GitHub.AllowlistedBot...)
+	allowlistedBots = append(allowlistedBots, cfg.Roles.Reviewer...)
+	reviewerSet := make(map[string]bool, len(cfg.Roles.Reviewer))
+	for _, r := range cfg.Roles.Reviewer {
+		reviewerSet[strings.ToLower(r)] = true
+	}
+	var peerBots []string
+	for login := range cfg.Bots {
+		if !reviewerSet[strings.ToLower(login)] {
+			peerBots = append(peerBots, login)
+		}
+	}
+
+	providers := make(map[string]map[string]vcs.Provider, len(cfg.Repos))
 	for _, rc := range cfg.Repos {
 		if rc.Repo.Host != "github.com" && cfg.GitHub.BaseURL == "" {
 			return fmt.Errorf("unsupported VCS host %q for %s (only GitHub is wired in PoC)", rc.Repo.Host, rc.Repo)
 		}
-		p, err := github.New(github.Options{
-			TokenSource:     tokenSrc,
-			BotLogin:        cfg.GitHub.BotLogin,
-			BaseURL:         cfg.GitHub.BaseURL,
-			TrustedUsers:    rc.TrustedUsers,
-			AllowlistedBots: cfg.GitHub.AllowlistedBot,
-			CacheDir:        cfg.GitHub.CacheDir,
-			UseFork:         rc.UseFork,
-			ForkOwner:       rc.ForkOwner,
-		})
-		if err != nil {
-			return fmt.Errorf("init github provider for %s: %w", rc.Repo, err)
+		byBot := make(map[string]vcs.Provider, len(cfg.Bots))
+		for login, bot := range cfg.Bots {
+			p, err := github.New(github.Options{
+				TokenSource:     tokenSources[login],
+				BotLogin:        login,
+				BaseURL:         cfg.GitHub.BaseURL,
+				TrustedUsers:    rc.TrustedUsers,
+				AllowlistedBots: allowlistedBots,
+				PeerBots:        peerBots,
+				CacheDir:        cfg.GitHub.CacheDir,
+				UseFork:         rc.UseFork,
+				ForkOwner:       bot.ForkOwner,
+			})
+			if err != nil {
+				return fmt.Errorf("init github provider for %s (bot %q): %w", rc.Repo, login, err)
+			}
+			byBot[login] = p
 		}
-		providers[rc.Repo.String()] = p
+		providers[rc.Repo.String()] = byBot
 	}
 
 	var (
