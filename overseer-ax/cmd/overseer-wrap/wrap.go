@@ -211,11 +211,16 @@ func run(ctx context.Context, cfg config) error {
 		return writeAndFinish(result)
 	}
 
-	// 5. Git refresh & checkout.
+	// 5. Git refresh & checkout, plus optional commit identity.
 	bundleBaseSHA, err := gitRefresh(ctx, cfg.Workspace, payload)
 	if err != nil {
 		result.ExitCode = 1
 		result.Error = fmt.Sprintf("git refresh: %v", err)
+		return finish()
+	}
+	if err := configureGitIdentity(ctx, cfg.Workspace, payload.GitUserName, payload.GitUserEmail); err != nil {
+		result.ExitCode = 1
+		result.Error = fmt.Sprintf("configure git identity: %v", err)
 		return finish()
 	}
 
@@ -562,7 +567,7 @@ func runAgent(
 	cmd.Dir = cfg.Workspace
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = 5 * time.Second
-	cmd.Env = buildAgentEnv(os.Environ(), promptPath, outputPath)
+	cmd.Env = buildAgentEnv(os.Environ(), promptPath, outputPath, payload.GitUserName, payload.GitUserEmail)
 	cmd.Stdout = mw
 	cmd.Stderr = mw
 
@@ -674,9 +679,39 @@ func buildGitEnv(base []string) []string {
 	return env
 }
 
-func buildAgentEnv(base []string, promptPath, outputPath string) []string {
+func configureGitIdentity(ctx context.Context, workspace, name, email string) error {
+	if strings.ContainsAny(name, "\r\n\x00") || strings.ContainsAny(email, "\r\n\x00") {
+		return errors.New("git identity must not contain control characters")
+	}
+	name = strings.TrimSpace(name)
+	email = strings.TrimSpace(email)
+	if name == "" && email == "" {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(workspace, ".git")); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if name != "" {
+		if _, err := gitOutput(ctx, workspace, "config", "--local", "--", "user.name", name); err != nil {
+			return err
+		}
+	}
+	if email != "" {
+		if _, err := gitOutput(ctx, workspace, "config", "--local", "--", "user.email", email); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func buildAgentEnv(base []string, promptPath, outputPath, gitUserName, gitUserEmail string) []string {
 	replyPath := filepath.Join(filepath.Dir(outputPath), "agent-reply.txt")
-	env := make([]string, 0, len(base)+4)
+	gitUserName = strings.TrimSpace(gitUserName)
+	gitUserEmail = strings.TrimSpace(gitUserEmail)
+	env := make([]string, 0, len(base)+8)
 	for _, kv := range base {
 		// Strip OVERSEER_TURN_TOKEN and other control-plane env vars before execing the agent.
 		// Note: the Task.Spec.Env fallback token only isolates across sandboxes/pods (not
@@ -693,6 +728,12 @@ func buildAgentEnv(base []string, promptPath, outputPath string) []string {
 			strings.HasPrefix(kv, "AX_OUTPUT_FILE=") {
 			continue
 		}
+		if gitUserName != "" && (strings.HasPrefix(kv, "GIT_AUTHOR_NAME=") || strings.HasPrefix(kv, "GIT_COMMITTER_NAME=")) {
+			continue
+		}
+		if gitUserEmail != "" && (strings.HasPrefix(kv, "GIT_AUTHOR_EMAIL=") || strings.HasPrefix(kv, "GIT_COMMITTER_EMAIL=")) {
+			continue
+		}
 		env = append(env, kv)
 	}
 	env = append(env,
@@ -702,6 +743,12 @@ func buildAgentEnv(base []string, promptPath, outputPath string) []string {
 		"AX_GOAL_FILE="+promptPath,
 		"AX_OUTPUT_FILE="+replyPath,
 	)
+	if gitUserName != "" {
+		env = append(env, "GIT_AUTHOR_NAME="+gitUserName, "GIT_COMMITTER_NAME="+gitUserName)
+	}
+	if gitUserEmail != "" {
+		env = append(env, "GIT_AUTHOR_EMAIL="+gitUserEmail, "GIT_COMMITTER_EMAIL="+gitUserEmail)
+	}
 	return env
 }
 

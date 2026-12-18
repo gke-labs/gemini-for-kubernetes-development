@@ -261,6 +261,7 @@ type Turn struct {
 	RuleName      string          `json:"rule_name"`
 	Kind          TurnKind        `json:"kind"`
 	Access        AccessMode      `json:"access"`
+	BotLogin      string          `json:"bot_login,omitempty"`   // acting bot identity for this turn
 	ExternalID    string          `json:"external_id,omitempty"` // e.g. AX task name
 	State         TurnState       `json:"state"`
 	HeadSHA       string          `json:"head_sha,omitempty"`
@@ -315,6 +316,8 @@ type PromptPayload struct {
 	Prompt           string     `json:"prompt"`
 	TimeoutSeconds   int        `json:"timeout_seconds"`
 	AgentCommand     []string   `json:"agent_command"`
+	GitUserName      string     `json:"git_user_name,omitempty"`
+	GitUserEmail     string     `json:"git_user_email,omitempty"`
 }
 
 // ResultPayload is uploaded by POST /v1/turns/{id}/result from overseer-wrap.

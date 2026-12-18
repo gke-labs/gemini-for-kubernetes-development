@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS turns (
 	rule_name TEXT NOT NULL,
 	kind TEXT NOT NULL,
 	access TEXT NOT NULL,
+	bot_login TEXT NOT NULL DEFAULT '',
 	external_id TEXT NOT NULL DEFAULT '',
 	state TEXT NOT NULL,
 	head_sha TEXT NOT NULL DEFAULT '',
@@ -250,7 +251,7 @@ func nullOutputJSON(raw json.RawMessage) sql.NullString {
 
 const turnColumns = `
 	id, session_id, repo_host, repo_owner, repo_name,
-	item_kind, item_id, rule_name, kind, access,
+	item_kind, item_id, rule_name, kind, access, bot_login,
 	external_id, state, head_sha, base_branch, head_branch,
 	item_updated_at, attempt, created_at, started_at, finished_at,
 	applied_at, error, output_json, log_tail, ack_comment_ids, summary
@@ -273,7 +274,7 @@ func scanTurn(sc rowScanner) (domain.Turn, error) {
 	)
 	err := sc.Scan(
 		&t.ID, &t.SessionID, &t.Repo.Host, &t.Repo.Owner, &t.Repo.Name,
-		&t.ItemKind, &t.ItemID, &t.RuleName, &t.Kind, &t.Access,
+		&t.ItemKind, &t.ItemID, &t.RuleName, &t.Kind, &t.Access, &t.BotLogin,
 		&t.ExternalID, &t.State, &t.HeadSHA, &t.BaseBranch, &t.HeadBranch,
 		&itemUpdStr, &t.Attempt, &createdStr, &startedNS, &finishedNS,
 		&appliedNS, &t.Error, &outputNS, &t.LogTail, &ackRaw, &t.Summary,
@@ -318,13 +319,13 @@ func (s *Store) CreateTurn(ctx context.Context, t domain.Turn) error {
 	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO turns (`+turnColumns+`) VALUES (
 			?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?
 		)`,
 		t.ID, t.SessionID, t.Repo.Host, t.Repo.Owner, t.Repo.Name,
-		string(t.ItemKind), string(t.ItemID), t.RuleName, string(t.Kind), string(t.Access),
+		string(t.ItemKind), string(t.ItemID), t.RuleName, string(t.Kind), string(t.Access), t.BotLogin,
 		t.ExternalID, string(t.State), t.HeadSHA, t.BaseBranch, t.HeadBranch,
 		formatTime(t.ItemUpdatedAt), t.Attempt, formatTime(createdAt),
 		formatNullTime(t.StartedAt), formatNullTime(t.FinishedAt),
@@ -359,13 +360,13 @@ func (s *Store) UpdateTurn(ctx context.Context, t domain.Turn) error {
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE turns SET
 			session_id = ?, repo_host = ?, repo_owner = ?, repo_name = ?,
-			item_kind = ?, item_id = ?, rule_name = ?, kind = ?, access = ?,
+			item_kind = ?, item_id = ?, rule_name = ?, kind = ?, access = ?, bot_login = ?,
 			external_id = ?, state = ?, head_sha = ?, base_branch = ?, head_branch = ?,
 			item_updated_at = ?, attempt = ?, created_at = ?, started_at = ?, finished_at = ?,
 			applied_at = ?, error = ?, output_json = ?, log_tail = ?, ack_comment_ids = ?, summary = ?
 		WHERE id = ?`,
 		t.SessionID, t.Repo.Host, t.Repo.Owner, t.Repo.Name,
-		string(t.ItemKind), string(t.ItemID), t.RuleName, string(t.Kind), string(t.Access),
+		string(t.ItemKind), string(t.ItemID), t.RuleName, string(t.Kind), string(t.Access), t.BotLogin,
 		t.ExternalID, string(t.State), t.HeadSHA, t.BaseBranch, t.HeadBranch,
 		formatTime(t.ItemUpdatedAt), t.Attempt, formatTime(t.CreatedAt),
 		formatNullTime(t.StartedAt), formatNullTime(t.FinishedAt),
@@ -413,13 +414,13 @@ func (s *Store) UpdateTurnIfUnapplied(ctx context.Context, t domain.Turn) (bool,
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE turns SET
 			session_id = ?, repo_host = ?, repo_owner = ?, repo_name = ?,
-			item_kind = ?, item_id = ?, rule_name = ?, kind = ?, access = ?,
+			item_kind = ?, item_id = ?, rule_name = ?, kind = ?, access = ?, bot_login = ?,
 			external_id = ?, state = ?, head_sha = ?, base_branch = ?, head_branch = ?,
 			item_updated_at = ?, attempt = ?, created_at = ?, started_at = ?, finished_at = ?,
 			applied_at = ?, error = ?, output_json = ?, log_tail = ?, ack_comment_ids = ?, summary = ?
 		WHERE id = ? AND applied_at IS NULL`,
 		t.SessionID, t.Repo.Host, t.Repo.Owner, t.Repo.Name,
-		string(t.ItemKind), string(t.ItemID), t.RuleName, string(t.Kind), string(t.Access),
+		string(t.ItemKind), string(t.ItemID), t.RuleName, string(t.Kind), string(t.Access), t.BotLogin,
 		t.ExternalID, string(t.State), t.HeadSHA, t.BaseBranch, t.HeadBranch,
 		formatTime(t.ItemUpdatedAt), t.Attempt, formatTime(t.CreatedAt),
 		formatNullTime(t.StartedAt), formatNullTime(t.FinishedAt),

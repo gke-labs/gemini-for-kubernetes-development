@@ -73,8 +73,13 @@ func newHarnessWithExec(t *testing.T, beforeStart func(context.Context, domain.R
 	vf := vcsfake.New("overseer-bot")
 	h := &harness{t: t, repo: repo, now: now, vcs: vf, exec: ef, st: st}
 	cfg := &config.Config{
-		GitHub: config.GitHubConfig{
-			BotLogin: "overseer-bot",
+		Bots: map[string]config.BotConfig{
+			"overseer-bot": {TokenEnv: "GITHUB_TOKEN", ForkOwner: "overseer-bot"},
+		},
+		Roles: config.RoleConfig{
+			Watcher:  []string{"overseer-bot"},
+			Coder:    []string{"overseer-bot"},
+			Reviewer: []string{"overseer-bot"},
 		},
 		AX: config.AXConfig{
 			Atespace:     "default",
@@ -105,7 +110,7 @@ func newHarnessWithExec(t *testing.T, beforeStart func(context.Context, domain.R
 	}
 	eng, err := engine.New(engine.Options{
 		Config:      cfg,
-		Providers:   map[string]vcs.Provider{repo.String(): vf},
+		Providers:   map[string]map[string]vcs.Provider{repo.String(): {"overseer-bot": vf}},
 		Executor:    exec,
 		Store:       st,
 		Rules:       rs,
@@ -587,7 +592,14 @@ func (v *hookVCS) ReplyToComment(ctx context.Context, repo domain.RepoRef, id do
 
 func newTestConfig(repo domain.RepoRef) *config.Config {
 	return &config.Config{
-		GitHub: config.GitHubConfig{BotLogin: "overseer-bot"},
+		Bots: map[string]config.BotConfig{
+			"overseer-bot": {TokenEnv: "GITHUB_TOKEN", ForkOwner: "overseer-bot"},
+		},
+		Roles: config.RoleConfig{
+			Watcher:  []string{"overseer-bot"},
+			Coder:    []string{"overseer-bot"},
+			Reviewer: []string{"overseer-bot"},
+		},
 		AX: config.AXConfig{
 			Atespace:     "default",
 			CallbackURL:  "http://overseer-ax.local:8090",
@@ -716,7 +728,7 @@ func TestDispatchMarkRunningErrorCleansUp(t *testing.T) {
 	rs, _ := rules.LoadDefaults()
 	eng, err := engine.New(engine.Options{
 		Config:    newTestConfig(repo),
-		Providers: map[string]vcs.Provider{repo.String(): vf},
+		Providers: map[string]map[string]vcs.Provider{repo.String(): {"overseer-bot": vf}},
 		Executor:  exec,
 		Store:     hs,
 		Rules:     rs,
@@ -753,7 +765,7 @@ func TestHandleResultCancelAfterApplyOutputStillPersists(t *testing.T) {
 	rs, _ := rules.LoadDefaults()
 	eng, err := engine.New(engine.Options{
 		Config:    newTestConfig(repo),
-		Providers: map[string]vcs.Provider{repo.String(): hv},
+		Providers: map[string]map[string]vcs.Provider{repo.String(): {"overseer-bot": hv}},
 		Executor:  ef,
 		Store:     st,
 		Rules:     rs,
@@ -801,7 +813,7 @@ func TestFindKeyedCommentIgnoresSpoofedPlan(t *testing.T) {
 	rs, _ := rules.LoadDefaults()
 	eng, err := engine.New(engine.Options{
 		Config:    newTestConfig(repo),
-		Providers: map[string]vcs.Provider{repo.String(): vf},
+		Providers: map[string]map[string]vcs.Provider{repo.String(): {"overseer-bot": vf}},
 		Executor:  ef,
 		Store:     st,
 		Rules:     rs,
@@ -884,7 +896,7 @@ func TestStoppedSeenPersistedAcrossRestartAndBlockedAndGiveUp(t *testing.T) {
 	mkEng := func(s store.Store) *engine.Engine {
 		e, err := engine.New(engine.Options{
 			Config:    newTestConfig(repo),
-			Providers: map[string]vcs.Provider{repo.String(): vf},
+			Providers: map[string]map[string]vcs.Provider{repo.String(): {"overseer-bot": vf}},
 			Executor:  ef,
 			Store:     s,
 			Rules:     rs,
@@ -957,7 +969,7 @@ func TestApplyOutputValidationAndReviewSelfDowngrade(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 	eng, _ := engine.New(engine.Options{
 		Config:    newTestConfig(repo),
-		Providers: map[string]vcs.Provider{repo.String(): hv},
+		Providers: map[string]map[string]vcs.Provider{repo.String(): {"overseer-bot": hv}},
 		Executor:  ef,
 		Store:     st,
 		Rules:     rs,
@@ -1065,7 +1077,7 @@ func TestVCSErrorsNotSwallowed(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 	eng, _ := engine.New(engine.Options{
 		Config:    newTestConfig(repo),
-		Providers: map[string]vcs.Provider{repo.String(): hv},
+		Providers: map[string]map[string]vcs.Provider{repo.String(): {"overseer-bot": hv}},
 		Executor:  ef,
 		Store:     st,
 		Rules:     rs,
@@ -1113,5 +1125,171 @@ func TestVCSErrorsNotSwallowed(t *testing.T) {
 		if s.Labels["overseer.dev/item-id"] == "96" {
 			t.Fatal("expected no dispatch when GetDiff fails")
 		}
+	}
+}
+
+type identityVCS struct {
+	*vcsfake.Provider
+	login         string
+	submitted     []vcs.ReviewSubmission
+	pushedRemotes []string
+}
+
+func (v *identityVCS) BotIdentity() string { return v.login }
+
+func (v *identityVCS) SubmitReview(ctx context.Context, repo domain.RepoRef, id domain.ItemID, sub vcs.ReviewSubmission) error {
+	v.submitted = append(v.submitted, sub)
+	return v.Provider.SubmitReview(ctx, repo, id, sub)
+}
+
+func (v *identityVCS) PushBundle(ctx context.Context, req vcs.PushBundleReq) (string, error) {
+	v.pushedRemotes = append(v.pushedRemotes, req.RemoteURL)
+	return v.Provider.PushBundle(ctx, req)
+}
+
+func TestMultiBotRoleRouting(t *testing.T) {
+	ctx := context.Background()
+	repo := domain.RepoRef{Host: "github.com", Owner: "acme", Name: "demo"}
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	st, err := sqlite.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	baseVCS := vcsfake.New("watcher-bot")
+	watcherVCS := &identityVCS{Provider: baseVCS, login: "watcher-bot"}
+	coderAVCS := &identityVCS{Provider: baseVCS, login: "coder-a"}
+	coderBVCS := &identityVCS{Provider: baseVCS, login: "coder-b"}
+	reviewerVCS := &identityVCS{Provider: baseVCS, login: "reviewer-bot"}
+
+	ef := rtfake.New()
+	reg := &fakeRegistrar{}
+	rs, _ := rules.LoadDefaults()
+
+	cfg := newTestConfig(repo)
+	cfg.Bots = map[string]config.BotConfig{
+		"watcher-bot":  {TokenEnv: "T_W", ForkOwner: "watcher-bot"},
+		"coder-a":      {TokenEnv: "T_A", ForkOwner: "coder-a", Git: config.GitConfig{UserName: "Coder A", UserEmail: "a@example.com"}},
+		"coder-b":      {TokenEnv: "T_B", ForkOwner: "coder-b-fork", Git: config.GitConfig{UserName: "Coder B", UserEmail: "b@example.com"}},
+		"reviewer-bot": {TokenEnv: "T_R", ForkOwner: "reviewer-bot"},
+	}
+	cfg.Roles = config.RoleConfig{
+		Watcher:  []string{"watcher-bot"},
+		Coder:    []string{"coder-a", "coder-b"},
+		Reviewer: []string{"reviewer-bot"},
+	}
+	cfg.Repos[0].UseFork = true
+
+	eng, err := engine.New(engine.Options{
+		Config: cfg,
+		Providers: map[string]map[string]vcs.Provider{
+			repo.String(): {
+				"watcher-bot":  watcherVCS,
+				"coder-a":      coderAVCS,
+				"coder-b":      coderBVCS,
+				"reviewer-bot": reviewerVCS,
+			},
+		},
+		Executor:  ef,
+		Store:     st,
+		Rules:     rs,
+		Registrar: reg,
+		Now:       func() time.Time { return now },
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Two fix issues -> least-loaded assigns coder-a, then coder-b, each with its own git identity.
+	baseVCS.AddIssue(repo, domain.Issue{ID: "1", Title: "One", State: "open", Author: "alice", AuthorTrust: domain.TrustMember, Labels: []string{"overseer"}, UpdatedAt: now})
+	baseVCS.AddIssue(repo, domain.Issue{ID: "2", Title: "Two", State: "open", Author: "alice", AuthorTrust: domain.TrustMember, Labels: []string{"overseer"}, UpdatedAt: now})
+
+	if err := eng.PollOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(ef.Started) != 2 {
+		t.Fatalf("expected 2 started turns, got %d", len(ef.Started))
+	}
+	t1, _ := st.GetTurn(ctx, ef.Started[0].TurnID)
+	t2, _ := st.GetTurn(ctx, ef.Started[1].TurnID)
+	if t1.BotLogin != "coder-a" || t2.BotLogin != "coder-b" {
+		t.Fatalf("expected coder-a then coder-b, got %q and %q", t1.BotLogin, t2.BotLogin)
+	}
+	p2 := reg.prompts[t2.ID]
+	if p2.GitUserName != "Coder B" || p2.GitUserEmail != "b@example.com" {
+		t.Fatalf("coder-b prompt git identity = %q <%s>, want Coder B <b@example.com>", p2.GitUserName, p2.GitUserEmail)
+	}
+
+	// Completing coder-b's turn pushes to coder-b-fork via coder-b's provider.
+	bundleB64 := base64.StdEncoding.EncodeToString([]byte("fake-bundle"))
+	if err := eng.HandleResult(ctx, domain.ResultPayload{
+		TurnID:       t2.ID,
+		State:        domain.TurnSucceeded,
+		HasChanges:   true,
+		BundleBase64: bundleB64,
+		OutputJSON:   mustJSON(t, domain.ChangeOutput{PRTitle: "Fix #2", Summary: "done"}),
+	}); err != nil {
+		t.Fatalf("HandleResult coder-b: %v", err)
+	}
+	if len(coderBVCS.pushedRemotes) != 1 || !strings.Contains(coderBVCS.pushedRemotes[0], "/coder-b-fork/") {
+		t.Fatalf("expected push to coder-b-fork via coder-b provider, got %v", coderBVCS.pushedRemotes)
+	}
+
+	// PR authored by coder-b gets reviewed by reviewer-bot with real REQUEST_CHANGES (no self-review downgrade).
+	baseVCS.AddProposal(repo, domain.Proposal{
+		ID:          "200",
+		Title:       "Coder B PR",
+		State:       "open",
+		Author:      "coder-b",
+		AuthorTrust: domain.TrustBot,
+		Labels:      []string{"overseer/review"},
+		BaseBranch:  "main",
+		HeadBranch:  "overseer/issue-2",
+		HeadSHA:     "deadbeef",
+		Mergeable:   domain.MergeClean,
+		UpdatedAt:   now,
+	})
+	baseVCS.SetChecks(repo, "deadbeef", domain.CheckSummary{State: domain.CheckGreen})
+	if err := eng.PollOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(ef.Started) != 3 {
+		t.Fatalf("expected 3 started turns, got %d", len(ef.Started))
+	}
+	tr, _ := st.GetTurn(ctx, ef.Started[2].TurnID)
+	if tr.BotLogin != "reviewer-bot" || tr.Kind != domain.TurnReview {
+		t.Fatalf("expected reviewer-bot review turn, got bot=%q kind=%q", tr.BotLogin, tr.Kind)
+	}
+	if err := eng.HandleResult(ctx, domain.ResultPayload{
+		TurnID:     tr.ID,
+		State:      domain.TurnSucceeded,
+		OutputJSON: mustJSON(t, domain.ReviewOutput{Verdict: domain.VerdictRequestChanges, Summary: "needs fix"}),
+	}); err != nil {
+		t.Fatalf("HandleResult reviewer: %v", err)
+	}
+	if len(reviewerVCS.submitted) != 1 || reviewerVCS.submitted[0].Verdict != domain.VerdictRequestChanges {
+		t.Fatalf("expected REQUEST_CHANGES via reviewer-bot, got %+v", reviewerVCS.submitted)
+	}
+
+	// Sticky PR routing: a trusted comment on coder-b's PR routes care-comments back to coder-b.
+	baseVCS.AddComment(repo, "200", domain.Comment{
+		ID:        "ic:1",
+		Author:    "reviewer-bot",
+		Trust:     domain.TrustMember,
+		Body:      "please address",
+		CreatedAt: now.Add(time.Minute),
+	})
+	if err := eng.PollOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(ef.Started) != 4 {
+		t.Fatalf("expected 4 started turns, got %d", len(ef.Started))
+	}
+	tc, _ := st.GetTurn(ctx, ef.Started[3].TurnID)
+	if tc.BotLogin != "coder-b" || tc.Kind != domain.TurnCareComments {
+		t.Fatalf("expected sticky coder-b care-comments turn, got bot=%q kind=%q", tc.BotLogin, tc.Kind)
 	}
 }

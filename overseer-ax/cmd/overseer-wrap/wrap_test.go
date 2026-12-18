@@ -606,7 +606,9 @@ func TestWrap_GitOutputAndAgentEnvStripped(t *testing.T) {
 		"OVERSEER_TURN_ID=t-1",
 		"AX_METADATA_URL=http://meta",
 		"AX_TASK_YAML=secret: true",
-	}, "/ws/.overseer/prompt.md", "/ws/.overseer/output.json")
+		"GIT_AUTHOR_NAME=Old",
+		"GIT_COMMITTER_EMAIL=old@example.com",
+	}, "/ws/.overseer/prompt.md", "/ws/.overseer/output.json", "Bot User", "bot@users.noreply.github.com")
 	agentMap := map[string]string{}
 	for _, kv := range agentEnv {
 		k, v, ok := strings.Cut(kv, "=")
@@ -621,6 +623,47 @@ func TestWrap_GitOutputAndAgentEnvStripped(t *testing.T) {
 	}
 	if agentMap["KEEP"] != "1" {
 		t.Errorf("KEEP was dropped from agent env")
+	}
+	for k, want := range map[string]string{
+		"GIT_AUTHOR_NAME":     "Bot User",
+		"GIT_COMMITTER_NAME":  "Bot User",
+		"GIT_AUTHOR_EMAIL":    "bot@users.noreply.github.com",
+		"GIT_COMMITTER_EMAIL": "bot@users.noreply.github.com",
+	} {
+		if agentMap[k] != want {
+			t.Errorf("%s = %q, want %q", k, agentMap[k], want)
+		}
+	}
+}
+
+func TestWrap_ConfigureGitIdentity(t *testing.T) {
+	ctx := context.Background()
+
+	// Non-git directory is a no-op.
+	if err := configureGitIdentity(ctx, t.TempDir(), "Bot", "bot@example.com"); err != nil {
+		t.Fatalf("non-git dir: %v", err)
+	}
+
+	// Rejects control characters.
+	if err := configureGitIdentity(ctx, t.TempDir(), "Bot\nEvil", "bot@example.com"); err == nil {
+		t.Fatal("expected error for newline in git user name")
+	}
+
+	// Sets local user.name and user.email in a git repo.
+	repo := t.TempDir()
+	if _, err := gitOutput(ctx, repo, "init", "-q"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if err := configureGitIdentity(ctx, repo, "Bot User", "bot@example.com"); err != nil {
+		t.Fatalf("configureGitIdentity: %v", err)
+	}
+	gotName, err := gitOutput(ctx, repo, "config", "--local", "user.name")
+	if err != nil || gotName != "Bot User" {
+		t.Fatalf("user.name = %q (%v), want %q", gotName, err, "Bot User")
+	}
+	gotEmail, err := gitOutput(ctx, repo, "config", "--local", "user.email")
+	if err != nil || gotEmail != "bot@example.com" {
+		t.Fatalf("user.email = %q (%v), want %q", gotEmail, err, "bot@example.com")
 	}
 }
 

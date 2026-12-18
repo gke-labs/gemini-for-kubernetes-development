@@ -39,7 +39,9 @@ type EvalInput struct {
 	Issue              *domain.Issue
 	Proposal           *domain.Proposal
 	TriggerLabel       string
-	BotLogin           string
+	BotLogin           string   // legacy single-bot fallback in unit tests
+	CoderLogins        []string // all bot logins that own PRs evaluated by the engine
+	IgnoreAuthors      []string // bot logins whose comments are ignored as feedback (e.g. watcher/coder/agent)
 	MinNumber          int
 	Comments           []domain.Comment
 	AckedComments      map[domain.CommentID]bool
@@ -72,7 +74,7 @@ func IsIgnoredComment(body, trigger string) bool {
 	if trimmed == "" {
 		return false
 	}
-	if strings.HasPrefix(trimmed, "/overseer-ignore") {
+	if strings.HasPrefix(trimmed, "/overseer-ignore") || strings.Contains(trimmed, "<!-- overseer:ignore -->") {
 		return true
 	}
 	if trigger != "" && !strings.EqualFold(trigger, "overseer") {
@@ -187,7 +189,7 @@ func (s *Set) decideIssue(in EvalInput, trigger string, now, itemUpdatedAt time.
 
 func (s *Set) decideProposal(in EvalInput, trigger string, now time.Time, headSHA string, itemUpdatedAt time.Time) Decision {
 	pr := in.Proposal
-	if !isBotAuthor(pr, in.BotLogin) {
+	if !isBotAuthor(pr, in.BotLogin, in.CoderLogins) {
 		return Decision{Action: ActionNone, Reason: "proposal author is not bot"}
 	}
 
@@ -383,11 +385,28 @@ func latestRun(runs []domain.RunRecord) (domain.RunRecord, bool) {
 	return best, true
 }
 
-func isBotAuthor(pr *domain.Proposal, botLogin string) bool {
+func isBotAuthor(pr *domain.Proposal, botLogin string, coderLogins []string) bool {
+	if len(coderLogins) > 0 {
+		for _, c := range coderLogins {
+			if strings.EqualFold(pr.Author, c) {
+				return true
+			}
+		}
+		return false
+	}
 	if botLogin != "" {
 		return strings.EqualFold(pr.Author, botLogin)
 	}
 	return pr.AuthorTrust == domain.TrustBot
+}
+
+func matchesAnyLogin(login string, list []string) bool {
+	for _, item := range list {
+		if strings.EqualFold(login, item) {
+			return true
+		}
+	}
+	return false
 }
 
 func unackedFeedback(in EvalInput, trigger string) []domain.CommentID {
@@ -396,7 +415,11 @@ func unackedFeedback(in EvalInput, trigger string) []domain.CommentID {
 		if c.Trust == domain.TrustBot {
 			continue
 		}
-		if in.BotLogin != "" && strings.EqualFold(c.Author, in.BotLogin) {
+		if len(in.IgnoreAuthors) > 0 {
+			if matchesAnyLogin(c.Author, in.IgnoreAuthors) {
+				continue
+			}
+		} else if in.BotLogin != "" && strings.EqualFold(c.Author, in.BotLogin) {
 			continue
 		}
 		if !c.Trust.IsTrusted() {
