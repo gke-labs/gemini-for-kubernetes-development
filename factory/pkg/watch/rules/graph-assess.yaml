@@ -9,6 +9,8 @@
 # grade (the label this run put on), or asks again after a failure, paced
 # by the cooldown and the give-up. A red PR, or one with feedback waiting,
 # is never assessed; a draft is (a mid-PR step's assessment runs on one).
+# No dedupe by head: the trigger label is the request, one run each, and a
+# person's label asks for a head already assessed again (design §5).
 name: graph-assess
 description: Assess a graph step's push, as the graph asked
 on: pr
@@ -30,7 +32,6 @@ run:
   on-end:
     unlabel: ["{{trigger}}/graph-assess"]
 policy:
-  dedupe: head
   cooldown:
     failure: 30m
     reset-on: [head]
