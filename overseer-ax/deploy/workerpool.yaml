@@ -1,0 +1,21 @@
+# Minimal Agent Substrate v1.0.0 WorkerPool for GKE Standard (gVisor).
+# Apply with: kubectl apply -f deploy/workerpool.yaml
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: overseer-ax-pool
+  namespace: default
+spec:
+  replicas: 2
+  workerImage: ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.0@sha256:f8987236c6256f58c4b2625e543b43f4ae4bdded6ee6821c03d966effb7c0f17
+  sandboxClasses:
+    - name: gvisor
+  template:
+    resources:
+      requests:
+        cpu: "500m"
+        memory: "2Gi"
+      # Keep memory above individual task limits to leave headroom for the worker.
+      limits:
+        cpu: "2"
+        memory: "6Gi"

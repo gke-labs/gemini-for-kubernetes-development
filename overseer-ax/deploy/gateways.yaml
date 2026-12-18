@@ -1,0 +1,69 @@
+# Example AX v0.4.0 Gateways for overseer-ax (apply with `ax apply -f deploy/gateways.yaml`).
+#
+# Security boundary:
+# - ZERO GitHub write credentials inside any sandbox.
+# - NO api.github.com access: overseer-ax performs all GitHub REST/GraphQL reads/writes
+#   and executes `git push --force-with-lease` on uploaded git bundles outside the sandbox.
+# - `default/llm-api-key` works with the default namespace policy once labeled
+#   `ax.io/credential: "true"`. If you uncomment the private-repo `overseer-ax/github-ro-git`
+#   secret below, also allow the `overseer-ax` namespace in `ate-system`'s
+#   `k8s-credential-provider-namespace-policy` ConfigMap.
+---
+# Granted ONLY to the temporary Workspace setup actor during pre-warm.
+# Task actors never inherit setup.gateway.
+apiVersion: ax.io/v1alpha1
+kind: Gateway
+metadata:
+  name: gw-setup
+  atespace: default
+spec:
+  egress:
+    - https:
+        hostnames: ["github.com"]
+        # Uncomment for private repositories using a READ-ONLY git clone token:
+        # effects:
+        #   replaceHeaders:
+        #     - header: Authorization
+        #       prefix: "Basic "
+        #       credentialUri: "ate-secret://k8s.io/default/overseer-ax/github-ro-git/basic-auth"
+    - https:
+        hostnames: ["*.githubusercontent.com"]
+    - https:
+        hostnames: ["proxy.golang.org", "sum.golang.org"]
+---
+# Bound to all overseer-ax task turns (both read_only and read_write).
+# AccessMode enforcement lives in overseer-ax (which rejects bundles on read_only turns).
+apiVersion: ax.io/v1alpha1
+kind: Gateway
+metadata:
+  name: gw-agent
+  atespace: default
+spec:
+  egress:
+    # Read-only git HTTPS fetch (public repos need no credential).
+    - https:
+        hostnames: ["github.com"]
+        # Uncomment for private repositories using a READ-ONLY git clone token:
+        # effects:
+        #   replaceHeaders:
+        #     - header: Authorization
+        #       prefix: "Basic "
+        #       credentialUri: "ate-secret://k8s.io/default/overseer-ax/github-ro-git/basic-auth"
+    # Unauthenticated git LFS / raw object redirects; no credentials injected.
+    - https:
+        hostnames: ["*.githubusercontent.com"]
+    # LLM API endpoint with key injected outside the sandbox via replaceHeaders.
+    # Pass a placeholder env var (e.g. GEMINI_API_KEY=placeholder) inside the sandbox/image.
+    - https:
+        hostnames: ["generativelanguage.googleapis.com"]
+        effects:
+          replaceHeaders:
+            - header: x-goog-api-key
+              credentialUri: "ate-secret://k8s.io/default/default/llm-api-key/api-key"
+    # overseer-ax callback server (GET /v1/turns/{id}/prompt, POST /v1/turns/{id}/result).
+    # On Substrate v1.1+, add an `actorJwt` replaceHeaders entry (preferably over HTTPS/TLS)
+    # and set `ax.use_actor_jwt: true` in overseer-ax config.
+    - http:
+        hostnames: ["overseer-ax.overseer-ax.svc.cluster.local"]
+        ports:
+          numbers: [8090]

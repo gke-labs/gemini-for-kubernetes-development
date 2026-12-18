@@ -1,0 +1,25 @@
+# Hardened NetworkPolicy replacing AX v0.4.0's default permissive ax-server policy.
+# Because ax-server v0.4.0 speaks plaintext h2c with no built-in caller auth,
+# restrict ingress on port 8080 strictly to the overseer-ax controller pod.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ax-server
+  namespace: ax-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ax-server
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: overseer-ax
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: overseer-ax
+      ports:
+        - protocol: TCP
+          port: 8080
