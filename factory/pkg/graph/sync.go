@@ -606,6 +606,17 @@ func assessPR(ctx context.Context, gh GitHub, opts Options, n int, refs []github
 			out.CommentID, out.Comment = c.GetID(), ParseAssessComment(c.GetBody())
 		}
 	}
+	// The label with nothing asked at the head: not the graph's (it asks
+	// before it labels), so whoever put it on wants the head assessed
+	// again - a person; a pool bot is not heeded.
+	label := opts.Trigger + "/graph-assess"
+	if req := out.Comment.Request; containsFold(out.Labels, label) && (req == nil || !strings.HasPrefix(out.Head, req.Head)) {
+		if who := labelledBy(ctx, gh, out.Number, label); isPoolBot(opts, who) {
+			out.ReassessIgnored = who
+		} else if who != "" {
+			out.ReassessBy = who
+		}
+	}
 	return out, nil
 }
 
@@ -813,6 +824,9 @@ func describe(a Action, dryRun bool) string {
 	case ActAskAssessment:
 		if a.Body == "" {
 			return fmt.Sprintf("%sask again for step %s's assessment on #%d (its last run gave no grade)", would, a.Step, a.Issue)
+		}
+		if a.By != "" {
+			return fmt.Sprintf("%sask again for step %s's assessment on #%d (@%s asked for its head again)", would, a.Step, a.Issue, a.By)
 		}
 		return fmt.Sprintf("%sask for step %s's assessment on #%d", would, a.Step, a.Issue)
 	case ActRecordGrade:

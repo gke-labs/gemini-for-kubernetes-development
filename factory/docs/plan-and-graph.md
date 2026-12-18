@@ -273,8 +273,17 @@ step's sub-issue `<t>/assessment-override`: the next step starts and
 nothing is flagged, and the status says who overrode it. An override a
 pool bot put on does not count. It holds until the step's grade passes
 on its own; the graph then takes it off, so a later failing grade gates
-again. To have a step graded again, take its grade line out
-of the keyed comment.
+again.
+
+To have the PR's head graded again - its evidence changed outside the
+repository (a real-GCP run that pushed nothing, say) - label the PR
+`<t>/graph-assess`: the graph drops the grade of the PR's last step
+graded at its head, asks for a run as it would have when it was due,
+and records what it gives; the overseer logs who asked. A pool bot's label
+does not count (an agent asks a person, as for an override); nor does it
+re-open anything on a PR with no grade at its head (a push since, so a
+run is asked for anyway). Taking the step's grade line out of the keyed
+comment does the same.
 
 The parent's status comment has an **Assessments** section: a row per
 step with `assess` - its PR, its grade there (struck through once a push

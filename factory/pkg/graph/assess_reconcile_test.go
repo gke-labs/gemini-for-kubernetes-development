@@ -567,3 +567,116 @@ func TestSyncOverrideBy(t *testing.T) {
 		}
 	}
 }
+
+// A person's <trigger>/graph-assess on a PR whose step has a grade at its
+// head asks for the head again: the grade goes and a run is asked for. One
+// per PR - its last graded step - and a bot's label is not heeded.
+func TestReassessByLabel(t *testing.T) {
+	run := func(children map[string][]Child) Result {
+		o := groupedObserved(parseValid(t, assessGraph), withFirst(children))
+		o.Grouped = true
+		return Reconcile(o)
+	}
+	poorAt := AssessPR{Number: 500, Head: h1, CommentID: 9, Labels: []string{"overseer/ready-for-human", "overseer/assessment/poor", "overseer/graph-assess"},
+		Comment: AssessComment{Grades: []Grade{{Step: "mockgcp", Head: h1, Grade: GradeGood}, {Step: "vp", Head: h1, Grade: GradePoor, From: GradeFromLabel}}}}
+	children := func(pr AssessPR) map[string][]Child {
+		return map[string][]Child{
+			"mockgcp":    {assessed(pr)(inPR(open(101), 500, true))},
+			"controller": {inPR(open(102), 500, true)},
+			"vp":         {assessed(pr)(inPR(open(103), 500, true))},
+		}
+	}
+
+	by := poorAt
+	by.ReassessBy = "alice"
+	r := run(children(by))
+	var asks []Action
+	for _, a := range r.Actions {
+		if a.Kind == ActAskAssessment {
+			asks = append(asks, a)
+		}
+	}
+	if len(asks) != 1 {
+		t.Fatalf("asks %v, want one: %v", asks, kinds(r))
+	}
+	a := asks[0]
+	if a.Step != "vp" || a.By != "alice" || a.CommentID != 9 || strings.Join(a.Unlabel, ",") != "overseer/assessment/poor" {
+		t.Errorf("ask = %+v", a)
+	}
+	cm := ParseAssessComment(a.Body)
+	if cm.Request == nil || cm.Request.Step != "vp" || cm.Request.Recipe != "assess-vp" || cm.Request.Head != h1 {
+		t.Errorf("request = %+v", cm.Request)
+	}
+	if _, ok := cm.GradeAt("vp", h1); ok {
+		t.Errorf("vp's grade kept: %s", a.Body)
+	}
+	if g, ok := cm.GradeAt("mockgcp", h1); !ok || g != GradeGood {
+		t.Errorf("mockgcp's grade lost: %s", a.Body)
+	}
+
+	// A pool bot's label, or none: the grade stands.
+	for _, ignored := range []AssessPR{func() AssessPR { p := poorAt; p.ReassessIgnored = "hopper-coder-bot"; return p }(), poorAt} {
+		for _, a := range run(children(ignored)).Actions {
+			if a.Kind == ActAskAssessment {
+				t.Errorf("asked with ReassessIgnored %q: %+v", ignored.ReassessIgnored, a)
+			}
+		}
+	}
+	// Nothing graded at the head (a push since): nothing to re-open; the
+	// assessment due is asked for as ever.
+	stale := by
+	stale.Head = h2
+	for _, a := range run(children(stale)).Actions {
+		if a.Kind == ActAskAssessment && a.By != "" {
+			t.Errorf("re-asked with no grade at the head: %+v", a)
+		}
+	}
+}
+
+func TestSyncReassessBy(t *testing.T) {
+	for _, tc := range []struct {
+		who  string
+		asks bool
+	}{
+		{"alice", true},
+		{"hopper-coder-bot", false},
+	} {
+		f := graphtest.New()
+		f.Files[".agents/graphs/bf.yaml"] = assessGraph
+		f.Issues[100] = &graphtest.Issue{Title: "Migrate X", Body: "```factory-graph\ngraph: bf\n```\n", Author: "alice", Assoc: "MEMBER", Open: true}
+		opts := Options{Issue: 100, Trigger: "overseer", BotLogin: "watcher", Pool: []string{"lovelace-coder-bot", "hopper-coder-bot", "watcher"}}
+		sync(t, f, opts)
+		mock := childOf(f, 100, "mockgcp")
+		pr := &graphtest.Issue{Title: "Mock X", Body: "Fixes #" + strconv.Itoa(mock), Author: "lovelace-coder-bot", Open: true, IsPR: true, Draft: true, Head: h1, Checks: []string{"success"}, Labels: []string{"overseer"}}
+		f.Issues[500] = pr
+		f.Issues[mock].Refs = []int{500}
+		sync(t, f, opts) // asks
+		pr.Labels = []string{"overseer", "overseer/assessment/poor"}
+		sync(t, f, opts) // records poor
+		if !strings.Contains(assessCommentOf(t, pr), "grade=poor") {
+			t.Fatalf("%s: poor not recorded:\n%s", tc.who, assessCommentOf(t, pr))
+		}
+		pr.Labels = append(pr.Labels, "overseer/graph-assess")
+		pr.Events = append(pr.Events, &githubv39.Timeline{Event: githubv39.String("labeled"),
+			Label: &githubv39.Label{Name: githubv39.String("overseer/graph-assess")}, Actor: &githubv39.User{Login: githubv39.String(tc.who)}})
+		sync(t, f, opts)
+		body := assessCommentOf(t, pr)
+		cm := ParseAssessComment(body)
+		_, graded := cm.GradeAt("mockgcp", h1)
+		asked := cm.Request != nil && cm.Request.Step == "mockgcp" && cm.Request.Head == h1
+		if asked != tc.asks || graded == tc.asks {
+			t.Errorf("%s: asked %v, graded %v, labels %v:\n%s", tc.who, asked, graded, pr.Labels, body)
+		}
+	}
+}
+
+// assessCommentOf is the body of the PR's graph-assess keyed comment.
+func assessCommentOf(t *testing.T, pr *graphtest.Issue) string {
+	t.Helper()
+	for _, c := range pr.Comments {
+		if IsAssessComment(c.GetBody()) {
+			return c.GetBody()
+		}
+	}
+	return ""
+}
