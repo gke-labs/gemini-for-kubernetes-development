@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	githubv39 "github.com/google/go-github/v39/github"
+
+	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/graph"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/watch/rules"
 )
 
@@ -22,6 +25,13 @@ func TestFactsAreTheScansFacts(t *testing.T) {
 		{num: 21, headSHA: "sha-21", updated: time.Now(), pending: true},
 		{num: 22, headSHA: "sha-22", updated: time.Now()},
 		{num: 23, headSHA: "sha-23", updated: time.Now(), mergeable: &no},
+		// An issue graph asked for an assessment at the head: the
+		// dispatcher's decision before the task starts reads the request
+		// too, or it drops every graph-assess task.
+		{num: 25, headSHA: "25aa25aa25aa25aa25aa25aa25aa25aa25aa25aa", updated: time.Now(), comments: []*githubv39.IssueComment{{
+			User: &githubv39.User{Login: githubv39.String("bot1")},
+			Body: githubv39.String((graph.AssessComment{Request: &graph.AssessRequest{Step: "verify", Recipe: "assess-controller", Head: "25aa25aa25aa25aa25aa25aa25aa25aa25aa25aa", Inputs: map[string]string{"mode": "tf-field"}}}).Body(1)),
+		}}},
 	} {
 		t.Run(f.headSHA, func(t *testing.T) {
 			var rec rules.Record
@@ -44,6 +54,9 @@ func TestFactsAreTheScansFacts(t *testing.T) {
 			// activity, at each read: set, but not equal.
 			if it.HeadChangedAt.IsZero() || it.LastTrustedActivity.IsZero() {
 				t.Errorf("facts lack the history: %+v", it)
+			}
+			if f.num == 25 && (it.GraphAssessRecipe != "assess-controller" || it.GraphAssessInputs["mode"] != "tf-field") {
+				t.Errorf("facts lack the graph's assessment request: recipe %q, inputs %v", it.GraphAssessRecipe, it.GraphAssessInputs)
 			}
 			it.HeadChangedAt, it.LastTrustedActivity = rec.Item.HeadChangedAt, rec.Item.LastTrustedActivity
 			want, _ := json.Marshal(rec.Item)

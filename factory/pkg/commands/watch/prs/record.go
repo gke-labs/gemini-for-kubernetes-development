@@ -11,6 +11,7 @@ import (
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/watch/act"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/watch/api"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/commands/watch/conventions"
+	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/graph"
 	"github.com/gke-labs/gemini-for-kubernetes-development/factory/pkg/watch/rules"
 )
 
@@ -137,6 +138,13 @@ func (s *Scanner) fillHistory(it *rules.Item, pr *githubv39.PullRequest, history
 	it.HeadChangedAt = history.lastCommitTime
 	it.HumanSpokeAt = conventions.HumanSpokeAt(history.comments, s.cfg.BotUsers, s.cfg.GitHubLogin, s.cfg.AllowlistedBots, s.cfg.TrustedLogins, s.cfg.TriggerLabel)
 	it.PausedAt = conventions.PausedAt(history.comments, s.cfg.BotUsers, s.cfg.GitHubLogin, s.cfg.TriggerLabel)
+	// The assessment an issue graph asked for at the head, from the
+	// watcher's own keyed comment ({{graph-assess-recipe}}): here, so that
+	// the dispatcher's decision just before a task starts (Facts) reads it
+	// as the scan does, and does not drop every graph-assess task.
+	if a, ok := graph.AssessAsked(history.comments, s.cfg.GitHubLogin, headSHA); ok {
+		it.GraphAssessRecipe, it.GraphAssessInputs = a.Recipe, a.Inputs
+	}
 }
 
 // fillChecks adds the head's checks, and whether the pull request is
