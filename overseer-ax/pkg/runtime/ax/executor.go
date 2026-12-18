@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/gke-labs/gemini-for-kubernetes-development/overseer-ax/pkg/config"
-	"github.com/gke-labs/gemini-for-kubernetes-development/overseer-ax/pkg/domain"
 	"github.com/gke-labs/gemini-for-kubernetes-development/overseer-ax/pkg/runtime"
 	"github.com/google/ax/pkg/apis/v1alpha1"
 	"google.golang.org/grpc"
@@ -133,25 +132,54 @@ func (e *Executor) Close() error {
 	return e.conn.Close()
 }
 
-// WorkspaceName returns the DNS-safe AX Workspace name for repo on the current rotation date.
-func (e *Executor) WorkspaceName(repo domain.RepoRef) string {
+// WorkspaceName returns the DNS-safe AX Workspace name for spec on the current
+// rotation date. It includes a short hash of the workspace's image and setup
+// inputs so updating the runner image or setup config immediately rolls over
+// to a fresh pre-warmed workspace rather than reusing a stale snapshot.
+func (e *Executor) WorkspaceName(spec runtime.WorkspaceSpec) string {
 	suffix := sanitizeDNS(e.cfg.WorkspaceRotateAt)
 	if suffix == "" {
 		suffix = e.now().UTC().Format("20060102")
 	}
-	slug := sanitizeDNS(repo.Slug())
+	slug := sanitizeDNS(spec.Repo.Slug())
 	if slug == "" {
 		slug = "repo"
 	}
+	tail := workspaceSpecHash(spec) + "-" + suffix
 	const prefix = "ws-"
-	maxSlug := maxDNSNameLen - len(prefix) - 1 - len(suffix)
+	maxSlug := maxDNSNameLen - len(prefix) - 1 - len(tail)
 	if maxSlug < 1 {
-		return truncateDNS(prefix+slug+"-"+suffix, maxDNSNameLen)
+		return truncateDNSWithHash(prefix+slug+"-"+tail, maxDNSNameLen)
 	}
 	if len(slug) > maxSlug {
 		slug = truncateDNSWithHash(slug, maxSlug)
 	}
-	return prefix + slug + "-" + suffix
+	return prefix + slug + "-" + tail
+}
+
+func workspaceSpecHash(spec runtime.WorkspaceSpec) string {
+	h := sha256.New()
+	writeField := func(s string) {
+		fmt.Fprintf(h, "%d:%s\n", len(s), s)
+	}
+	writeField(spec.Image)
+	writeField(spec.CloneURL)
+	if spec.CloneURL != "" {
+		ref := spec.DefaultBranch
+		if ref == "" {
+			ref = "main"
+		}
+		writeField(ref)
+	} else {
+		writeField("")
+	}
+	writeField(spec.SetupGateway)
+	fmt.Fprintf(h, "%d\n", len(spec.SetupCommands))
+	for _, cmd := range spec.SetupCommands {
+		writeField(cmd)
+	}
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:4])
 }
 
 // TaskName returns the DNS-safe AX Task name for turnID (<= 63 chars).
@@ -171,7 +199,7 @@ func TaskName(turnID string) string {
 // EnsureWorkspace returns an existing pre-warmed Workspace for spec.Repo or creates one
 // with depth=0 (full clone into ".") so git diff/rebase never hit shallow-clone errors.
 func (e *Executor) EnsureWorkspace(ctx context.Context, spec runtime.WorkspaceSpec) (string, error) {
-	name := e.WorkspaceName(spec.Repo)
+	name := e.WorkspaceName(spec)
 	ws, err := e.client.GetWorkspace(ctx, &v1alpha1.GetWorkspaceRequest{
 		Atespace: e.cfg.Atespace,
 		Name:     name,
