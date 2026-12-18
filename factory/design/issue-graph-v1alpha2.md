@@ -199,7 +199,7 @@ Grades live on the PR, in one keyed comment, next to the work they grade - visib
 
 - **The PR's label** (`overseer/assessment/<grade>`) is the factory's: on any push the reconciler takes it off (the grade is no longer at head); after a run it is the run's. On a v1alpha2 graph's PRs a grade label with no grade recorded at the PR's head is taken off. `.agents/watch/auto-merge.yaml` doesn't change; a mid-PR grade can't merge anything (the PR is a draft without `ready-for-human`).
 - **Override.** A maintainer lets the next step start despite a failing grade by adding `<trigger>/assessment-override` to the step's issue; the status records who. (Labelling the PR `good` by hand does nothing: the label is the factory's.)
-- **Re-assess.** Taking the step's grade line out of the keyed comment queues it again.
+- **Re-assess.** A person labelling the PR `<trigger>/graph-assess` when the graph has asked for nothing at its head (so the label is not the graph's: it writes its request before it labels) has the head assessed again: the grade of the PR's last step graded at its head is dropped and a run asked for, as when it was due. For evidence that changes with no push (KCC #18733: a real-GCP backward-compatibility run recorded in Cloud Logging after the grade). Who put the label on is read from the PR's timeline; a pool bot's is not heeded. Taking the step's grade line out of the keyed comment queues it again too.
 
 ---
 

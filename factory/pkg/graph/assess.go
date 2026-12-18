@@ -215,6 +215,17 @@ func (c AssessComment) with(g Grade) AssessComment {
 	return out
 }
 
+// without is c with no grade for step.
+func (c AssessComment) without(step string) AssessComment {
+	out := AssessComment{Request: c.Request}
+	for _, g := range c.Grades {
+		if g.Step != step {
+			out.Grades = append(out.Grades, g)
+		}
+	}
+	return out
+}
+
 // Body renders the keyed comment: what is asked and what was graded, for
 // people, then the markers.
 func (c AssessComment) Body(v int) string {
@@ -261,4 +272,10 @@ type AssessPR struct {
 	Labels    []string
 	CommentID int64
 	Comment   AssessComment
+	// ReassessBy is the person who put <trigger>/graph-assess on the PR
+	// when the graph had asked for nothing at its head: a request to
+	// assess the head again (its grade dropped, a run asked for).
+	// ReassessIgnored is a pool bot that did: a bot does not re-open a
+	// grade.
+	ReassessBy, ReassessIgnored string
 }

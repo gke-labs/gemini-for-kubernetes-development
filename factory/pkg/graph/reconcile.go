@@ -327,6 +327,9 @@ type Action struct {
 	// Grade is a grade to record (ActRecordGrade), and From where it came
 	// from (Grade.From: GradeFromLabel, adopted from the PR's label).
 	Grade, From string
+	// By is, for an assessment asked for again, the person whose label
+	// asked (AssessPR.ReassessBy).
+	By string
 }
 
 // Reconcile decides one pass over a graph: from the steps, the params and
@@ -892,6 +895,7 @@ func withAssessStatus(s *Spec, steps []StepStatus, canonical map[string]Child, t
 func assessments(s *Spec, ids []string, canonical map[string]Child, trigger string, adopt bool) []Action {
 	var out []Action
 	asking := trigger + "/graph-assess"
+	reassess := reassessed(s, ids, canonical)
 	for _, id := range ids {
 		st, c := s.Step(id), canonical[id]
 		if st == nil || st.Assess == nil {
@@ -900,6 +904,16 @@ func assessments(s *Spec, ids []string, canonical map[string]Child, trigger stri
 		next := s.GroupNext(id)
 		pr := assessPROf(s, id, canonical)
 		if pr == nil || pr.Head == "" {
+			continue
+		}
+		if pr.ReassessBy != "" && reassess[pr.Number] == id {
+			// A person asked for the head again (evidence outside the
+			// repository changed, say, with no push): the grade goes and
+			// a run is asked for, as when it was due.
+			cm := pr.Comment.without(id)
+			cm.Request = &AssessRequest{Step: id, Recipe: st.Assess.Recipe, Head: pr.Head, Inputs: st.Assess.Inputs}
+			out = append(out, Action{Kind: ActAskAssessment, Step: id, Issue: pr.Number, CommentID: pr.CommentID, Body: cm.Body(1),
+				Unlabel: gradeLabels(pr.Labels, trigger), Labels: []string{asking}, By: pr.ReassessBy})
 			continue
 		}
 		if g, ok := pr.Comment.GradeAt(id, pr.Head); ok {
@@ -956,6 +970,28 @@ func assessments(s *Spec, ids []string, canonical map[string]Child, trigger stri
 		}
 	}
 	return append(out, ownGradeLabels(s, ids, canonical, trigger, out)...)
+}
+
+// reassessed is, by PR, the step a person's <trigger>/graph-assess asks to
+// assess again (AssessPR.ReassessBy): the PR's last step with assess and a
+// grade at its head - its merge grade when that is the PR's last step. One
+// per PR; a PR with no grade at its head has nothing to re-open (an
+// assessment due is asked for anyway).
+func reassessed(s *Spec, ids []string, canonical map[string]Child) map[int]string {
+	out := map[int]string{}
+	for _, id := range ids {
+		if st := s.Step(id); st == nil || st.Assess == nil {
+			continue
+		}
+		pr := assessPROf(s, id, canonical)
+		if pr == nil || pr.Head == "" || pr.ReassessBy == "" {
+			continue
+		}
+		if _, ok := pr.Comment.GradeAt(id, pr.Head); ok {
+			out[pr.Number] = id
+		}
+	}
+	return out
 }
 
 // onFail is what a step's grade at its PR's head does to the step's child
