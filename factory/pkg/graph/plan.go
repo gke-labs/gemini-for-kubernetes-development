@@ -112,6 +112,14 @@ func OpenQuestions(markdown string) []string {
 	return open
 }
 
+// QuestionsAnswered is that markdown's ## Questions section asks at
+// least one question and every one has a box ticked: it asked, and was
+// answered. A description with no questions at all is not answered.
+func QuestionsAnswered(markdown string) bool {
+	open, n := questions(markdown)
+	return n > 0 && len(open) == 0
+}
+
 // countQuestions is how many questions markdown's ## Questions section
 // asks, answered or not.
 func countQuestions(markdown string) int {

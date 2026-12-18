@@ -537,7 +537,7 @@ var enums = map[string][]string{
 	"linked-pr":    {"none", "open"},
 	"connected-pr": {"none", "open"},
 	"plan":         {"none", "pr", "graph", "asking", "replanning"},
-	"questions":    {"none", "open"},
+	"questions":    {"none", "open", "answered"},
 	"workflow":     {"none", "any", "missing"},
 	"opened-by":    {OpenedByWatcher, OpenedByBot, OpenedByHuman},
 	"checks":       {"failing", "pending", "green"},
