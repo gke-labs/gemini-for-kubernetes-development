@@ -3,6 +3,7 @@ package rules
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // graph-assess runs the recipe the graph asked for at the PR's head
@@ -55,6 +56,14 @@ func TestDecideGraphAssess(t *testing.T) {
 		t.Errorf("inputs: %+v", d)
 	} else if got := strings.Join(d.Hooks.OnStart.Unlabel, ","); got != "overseer/assessment/good,overseer/needs-human" {
 		t.Errorf("on-start unlabels %q, want the grade and needs-human", got)
+	}
+	// Asked again at a head it already assessed (a person's label): it runs
+	// again; the label is the request, not the head.
+	again := asked(func(it *Item) {
+		it.Runs = []PastRun{{Rule: "graph-assess", StartedAt: time.Now().Add(-2 * time.Hour), EndedAt: time.Now().Add(-time.Hour), Head: it.Head}}
+	})
+	if d := find(again); d == nil || d.Outcome != OutcomeRun {
+		t.Errorf("asked again at an assessed head: %+v", d)
 	}
 	for name, it := range map[string]Item{
 		"nothing asked at the head": asked(func(it *Item) { it.GraphAssessRecipe = "" }),
