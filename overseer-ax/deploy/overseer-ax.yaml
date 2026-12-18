@@ -1,6 +1,8 @@
 # GKE Standard deployment manifests for the overseer-ax control plane.
 # Prerequisites:
-#   1. Create Secret `overseer-github` in namespace `overseer-ax` with key `token`.
+#   1. Create Secret `overseer-github` in namespace `overseer-ax` with one key per
+#      bot `token_env` in config.yaml (e.g. `GITHUB_TOKEN_WATCHER`, `GITHUB_TOKEN_CODER`,
+#      `GITHUB_TOKEN_REVIEWER`).
 #   2. Create ConfigMap `overseer-ax-config` in namespace `overseer-ax` with key `config.yaml`
 #      (see config.example.yaml; set `store_path: /var/lib/overseer-ax/overseer-ax.db`).
 #   3. Replace `OVERSEER_AX_IMAGE` with your digest-pinned Artifact Registry image.
@@ -66,12 +68,9 @@ spec:
                 - ALL
           args:
             - "--config=/etc/overseer-ax/config.yaml"
-          env:
-            - name: GITHUB_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: overseer-github
-                  key: token
+          envFrom:
+            - secretRef:
+                name: overseer-github
           ports:
             - name: callback
               containerPort: 8090
