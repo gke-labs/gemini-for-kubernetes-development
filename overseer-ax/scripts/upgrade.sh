@@ -63,7 +63,7 @@ TMPDIR="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR"' EXIT
 
 echo "--- Updating agent.image in ConfigMap/${CONFIGMAP} (namespace: ${NAMESPACE}) ---"
-kubectl -n "$NAMESPACE" get configmap "$CONFIGMAP" -o go-template='{{index .data "config.yaml"}}' > "${TMPDIR}/config.yaml"
+kubectl -n "$NAMESPACE" get configmap "$CONFIGMAP" -o go-template='{{with index .data "config.yaml"}}{{.}}{{end}}' > "${TMPDIR}/config.yaml"
 if [[ ! -s "${TMPDIR}/config.yaml" ]]; then
   echo "ERROR: ConfigMap/${CONFIGMAP} in namespace ${NAMESPACE} is missing data[\"config.yaml\"]" >&2
   exit 1
@@ -86,8 +86,9 @@ changed = False
 out = []
 
 for line in lines:
-    stripped = line.lstrip(" ")
-    indent = len(line) - len(stripped)
+    raw = line.rstrip("\r\n")
+    stripped = raw.lstrip(" ")
+    indent = len(raw) - len(stripped)
 
     if stripped and not stripped.startswith("#"):
         if indent == 0:
