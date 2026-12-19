@@ -726,7 +726,9 @@ func (e *Engine) dispatch(
 
 	if iss != nil {
 		turn.ItemUpdatedAt = iss.UpdatedAt
-		turn.HeadBranch = fmt.Sprintf("%sissue-%s", rc.BranchPrefix, iss.ID)
+		// Include a UTC timestamp so retrying a fix after a previous PR is closed
+		// does not collide with a leftover branch on the fork.
+		turn.HeadBranch = fmt.Sprintf("%sissue-%s-%s", rc.BranchPrefix, iss.ID, now.UTC().Format("20060102-150405"))
 		payload.WorkBranch = turn.HeadBranch
 	} else if pr != nil {
 		turn.ItemUpdatedAt = pr.UpdatedAt

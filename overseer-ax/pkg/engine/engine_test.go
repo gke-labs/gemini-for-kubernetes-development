@@ -1293,3 +1293,58 @@ func TestMultiBotRoleRouting(t *testing.T) {
 		t.Fatalf("expected sticky coder-b care-comments turn, got bot=%q kind=%q", tc.BotLogin, tc.Kind)
 	}
 }
+
+func TestIssueFixBranchNameIncludesTimestamp(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, nil)
+	h.now = time.Date(2026, 12, 18, 23, 44, 5, 0, time.UTC)
+	h.vcs.AddIssue(h.repo, domain.Issue{
+		ID:          "42",
+		Title:       "Fix bug",
+		State:       "open",
+		Author:      "alice",
+		AuthorTrust: domain.TrustMember,
+		Labels:      []string{"overseer"},
+		UpdatedAt:   h.now,
+	})
+
+	if err := h.eng.PollOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.exec.Started) != 1 {
+		t.Fatalf("expected 1 started turn, got %d", len(h.exec.Started))
+	}
+	t1, err := h.st.GetTurn(ctx, h.exec.Started[0].TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if t1.HeadBranch != "overseer/issue-42-20261218-234405" {
+		t.Fatalf("first HeadBranch = %q, want overseer/issue-42-20261218-234405", t1.HeadBranch)
+	}
+
+	// Simulate first turn failing and retrying past cooldown: gets a fresh branch name.
+	if err := h.eng.HandleResult(ctx, domain.ResultPayload{
+		TurnID: t1.ID,
+		State:  domain.TurnFailed,
+		Error:  "boom",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.now = h.now.Add(25 * time.Minute)
+	if err := h.eng.PollOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.exec.Started) != 2 {
+		t.Fatalf("expected 2 started turns, got %d", len(h.exec.Started))
+	}
+	t2, err := h.st.GetTurn(ctx, h.exec.Started[1].TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if t2.HeadBranch != "overseer/issue-42-20261219-000905" {
+		t.Fatalf("second HeadBranch = %q, want overseer/issue-42-20261219-000905", t2.HeadBranch)
+	}
+	if t2.HeadBranch == t1.HeadBranch {
+		t.Fatalf("expected distinct branch names on retry, both %q", t2.HeadBranch)
+	}
+}
