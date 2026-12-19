@@ -126,9 +126,12 @@ func TestEnsureWorkspace_CreateAndIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureWorkspace (create): %v", err)
 	}
-	wantName := "ws-" + spec.Repo.Slug() + "-20261217"
+	wantName := ex.WorkspaceName(spec)
 	if name != wantName {
 		t.Fatalf("name = %q, want %q", name, wantName)
+	}
+	if !strings.HasPrefix(name, "ws-"+spec.Repo.Slug()+"-") || !strings.HasSuffix(name, "-20261217") {
+		t.Fatalf("name = %q, expected ws-%s-<hash>-20261217", name, spec.Repo.Slug())
 	}
 	if created == nil {
 		t.Fatal("expected CreateWorkspace to be called")
@@ -399,15 +402,72 @@ func TestDNSNameTruncation(t *testing.T) {
 	}
 
 	ex := NewWithClient(config.AXConfig{WorkspaceRotateAt: "20261217"}, nil)
-	ws := ex.WorkspaceName(domain.RepoRef{
-		Owner: strings.Repeat("o", 40),
-		Name:  strings.Repeat("r", 40),
+	ws := ex.WorkspaceName(runtime.WorkspaceSpec{
+		Repo: domain.RepoRef{
+			Owner: strings.Repeat("o", 40),
+			Name:  strings.Repeat("r", 40),
+		},
+		Image: "ghcr.io/example/runner@sha256:deadbeef",
 	})
 	if len(ws) > 63 {
 		t.Fatalf("workspace name too long: %d (%q)", len(ws), ws)
 	}
 	if !strings.HasSuffix(ws, "-20261217") {
 		t.Fatalf("workspace name %q missing date suffix", ws)
+	}
+}
+
+func TestWorkspaceName_ChangesWithSpec(t *testing.T) {
+	ex := NewWithClient(config.AXConfig{WorkspaceRotateAt: "20261217"}, nil)
+	base := runtime.WorkspaceSpec{
+		Repo:          domain.RepoRef{Owner: "gke-labs", Name: "demo"},
+		CloneURL:      "https://github.com/gke-labs/demo.git",
+		DefaultBranch: "main",
+		Image:         "ghcr.io/example/runner@sha256:aaaa",
+		SetupCommands: []string{"go mod download"},
+		SetupGateway:  "gw-setup",
+	}
+	baseName := ex.WorkspaceName(base)
+
+	// Empty DefaultBranch normalizes to "main" when CloneURL is set.
+	emptyBranch := base
+	emptyBranch.DefaultBranch = ""
+	if got := ex.WorkspaceName(emptyBranch); got != baseName {
+		t.Errorf("empty DefaultBranch = %q, want %q", got, baseName)
+	}
+
+	variants := []struct {
+		label string
+		mut   func(*runtime.WorkspaceSpec)
+	}{
+		{"image", func(s *runtime.WorkspaceSpec) { s.Image = "ghcr.io/example/runner@sha256:bbbb" }},
+		{"clone_url", func(s *runtime.WorkspaceSpec) { s.CloneURL = "https://github.com/gke-labs/other.git" }},
+		{"default_branch", func(s *runtime.WorkspaceSpec) { s.DefaultBranch = "master" }},
+		{"setup_gateway", func(s *runtime.WorkspaceSpec) { s.SetupGateway = "gw-setup-2" }},
+		{"setup_commands", func(s *runtime.WorkspaceSpec) { s.SetupCommands = []string{"go mod download", "npm ci"} }},
+		{"setup_command_boundary", func(s *runtime.WorkspaceSpec) { s.SetupCommands = []string{"go mod", "download"} }},
+	}
+	seen := map[string]string{baseName: "base"}
+	for _, tc := range variants {
+		v := base
+		tc.mut(&v)
+		got := ex.WorkspaceName(v)
+		if prev, dup := seen[got]; dup {
+			t.Errorf("variant %s collided with %s: %q", tc.label, prev, got)
+		}
+		seen[got] = tc.label
+	}
+
+	// Oversized WorkspaceRotateAt still stays <= 63 chars and distinguishes images.
+	exLong := NewWithClient(config.AXConfig{WorkspaceRotateAt: strings.Repeat("9", 60)}, nil)
+	alt := base
+	alt.Image = "ghcr.io/example/runner@sha256:bbbb"
+	l1, l2 := exLong.WorkspaceName(base), exLong.WorkspaceName(alt)
+	if len(l1) > 63 || len(l2) > 63 {
+		t.Fatalf("oversized rotate suffix names too long: %d, %d", len(l1), len(l2))
+	}
+	if l1 == l2 {
+		t.Fatalf("oversized rotate suffix names collided: %q", l1)
 	}
 }
 
