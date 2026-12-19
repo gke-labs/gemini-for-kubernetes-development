@@ -24,8 +24,10 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -76,14 +78,19 @@ func (s *Server) handleV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// name is everything until "blobs" or "manifests"
+	// name is everything until "blobs" or "manifests", or before the
+	// "tags/list" that ends the path
 	var name string
 	var resource string
-	for i, part := range parts {
-		if part == "blobs" || part == "manifests" {
-			name = strings.Join(parts[:i], "/")
-			resource = strings.Join(parts[i:], "/")
-			break
+	if repo, ok := strings.CutSuffix(path, "/tags/list"); ok {
+		name, resource = repo, "tags/list"
+	} else {
+		for i, part := range parts {
+			if part == "blobs" || part == "manifests" {
+				name = strings.Join(parts[:i], "/")
+				resource = strings.Join(parts[i:], "/")
+				break
+			}
 		}
 	}
 
@@ -121,7 +128,26 @@ func (s *Server) handleV2(w http.ResponseWriter, r *http.Request) {
 	http.NotFound(w, r)
 }
 
+// handleTags lists the repository's tags in lexical order, as the OCI
+// distribution spec describes: at most ?n= of them, those after ?last=, and
+// a Link header to the next page when n left some out.
 func (s *Server) handleTags(name string, w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	query := r.URL.Query()
+	n := -1
+	if v := query.Get("n"); v != "" {
+		var err error
+		if n, err = strconv.Atoi(v); err != nil || n < 0 {
+			http.Error(w, "invalid n: want a non-negative integer", http.StatusBadRequest)
+			return
+		}
+	}
+	last := query.Get("last")
+
 	manifestDir := filepath.Join(s.root, "manifests", name)
 	entries, err := os.ReadDir(manifestDir)
 	if err != nil {
@@ -133,13 +159,23 @@ func (s *Server) handleTags(name string, w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var tags []string
+	// os.ReadDir sorts by name, so the tags come out in lexical order.
+	tags := []string{}
 	for _, entry := range entries {
-		if !entry.IsDir() {
-			// Basic heuristic: if it doesn't look like a digest, it's a tag
-			if !strings.HasPrefix(entry.Name(), "sha256:") {
-				tags = append(tags, entry.Name())
-			}
+		// Basic heuristic: if it doesn't look like a digest, it's a tag
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), "sha256:") {
+			continue
+		}
+		if entry.Name() > last {
+			tags = append(tags, entry.Name())
+		}
+	}
+
+	if n >= 0 && len(tags) > n {
+		tags = tags[:n]
+		if n > 0 {
+			next := url.Values{"n": {strconv.Itoa(n)}, "last": {tags[n-1]}}
+			w.Header().Set("Link", fmt.Sprintf("</v2/%s/tags/list?%s>; rel=\"next\"", name, next.Encode()))
 		}
 	}
 
@@ -152,7 +188,9 @@ func (s *Server) handleTags(name string, w http.ResponseWriter, r *http.Request)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(resp)
+	if err := json.NewEncoder(w).Encode(resp); err != nil {
+		log.Printf("failed to write tag list: %v", err)
+	}
 }
 
 func (s *Server) handleBlobUpload(name string, w http.ResponseWriter, r *http.Request) {
