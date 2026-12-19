@@ -260,7 +260,7 @@ factory sandbox chat factory-issue-917 -r latest  # resume the Gemini session
 | `agent create` | Run an `.agents/` (or `--local`) agent definition |
 | `watch` | The autonomous scan / dispatch / GC loop |
 | `sandbox list\|inspect\|logs\|exec\|cp\|connect\|chat\|suspend\|resume\|delete` | Manage individual sandboxes |
-| `cleanup` | Delete sandboxes older than `--older-than` (default 24h) |
+| `cleanup` | Delete sandboxes older than `--older-than` (default 24h), an overseer's own only with `--overseer`; `--dry-run` lists them and deletes nothing |
 | `sshd` | Embedded SSH server over stdin/stdout for terminal forwarding |
 | `daemon`, `token-daemon` (hidden) | Sandbox entrypoint (spool, task server, agent sessions); token-usage collector |
 
