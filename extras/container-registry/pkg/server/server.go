@@ -193,25 +193,20 @@ func (s *Server) handleBlobUpload(name string, w http.ResponseWriter, r *http.Re
 			return
 		}
 
-		f, err := os.OpenFile(tmpPath, os.O_APPEND|os.O_WRONLY, 0644)
+		size, err := appendChunk(tmpPath, r.Body)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		defer f.Close()
 
-		if _, err := io.Copy(f, r.Body); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		fi, _ := f.Stat()
 		w.Header().Set("Location", "/v2/"+name+"/blobs/uploads/"+id)
-		w.Header().Set("Range", fmt.Sprintf("0-%d", fi.Size()-1))
+		w.Header().Set("Range", fmt.Sprintf("0-%d", size-1))
 		w.WriteHeader(http.StatusAccepted)
 
 	case http.MethodPut:
-		// Finish upload
+		// Finish upload. The body, if any, is the upload's last chunk, or
+		// the whole blob in a monolithic upload (POST, then one PUT), which
+		// is how containerd, BuildKit and ORAS push.
 		if len(parts) < 1 {
 			http.NotFound(w, r)
 			return
@@ -232,6 +227,14 @@ func (s *Server) handleBlobUpload(name string, w http.ResponseWriter, r *http.Re
 			http.NotFound(w, r)
 			return
 		}
+		defer os.Remove(tmpPath)
+
+		if r.Body != nil {
+			if _, err := appendChunk(tmpPath, r.Body); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
 
 		f, err := os.Open(tmpPath)
 		if err != nil {
@@ -239,7 +242,6 @@ func (s *Server) handleBlobUpload(name string, w http.ResponseWriter, r *http.Re
 			return
 		}
 		defer f.Close()
-		defer os.Remove(tmpPath)
 
 		actualDigest, _, err := s.blobs.Put(f)
 		if err != nil {
@@ -259,6 +261,25 @@ func (s *Server) handleBlobUpload(name string, w http.ResponseWriter, r *http.Re
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// appendChunk appends r to the upload's temporary file at path, and returns
+// the file's size after.
+func appendChunk(path string, r io.Reader) (int64, error) {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+
+	if _, err := io.Copy(f, r); err != nil {
+		return 0, err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	return fi.Size(), f.Close()
 }
 
 func (s *Server) handleBlob(name string, w http.ResponseWriter, r *http.Request) {
