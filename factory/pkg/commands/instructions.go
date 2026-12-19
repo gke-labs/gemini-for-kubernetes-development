@@ -55,6 +55,10 @@ func isLikelyFilePath(val string) bool {
 	if strings.Contains(val, "\n") || strings.Contains(val, " ") {
 		return false
 	}
+	// A URL is the instruction's text (a link to follow), never a file.
+	if strings.HasPrefix(val, "http://") || strings.HasPrefix(val, "https://") {
+		return false
+	}
 	if strings.HasPrefix(val, "/") || strings.HasPrefix(val, "./") || strings.HasPrefix(val, "../") || strings.HasPrefix(val, "~/") {
 		return true
 	}

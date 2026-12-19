@@ -83,3 +83,28 @@ Pay special attention to the conversion logic in _types.go.
 		})
 	}
 }
+
+// A fenced code block under the section - an agent's audit log pasted
+// under a subheading (KCC #17958) - is not an instruction, line by line,
+// and a "#" comment inside it does not end the section.
+func TestExtractReviewInstructionsSkipsCodeBlocks(t *testing.T) {
+	body := "## Review Instructions\n\n" +
+		"Use .gemini/skills/reviewgen-greenfield-controller/SKILL.md to conduct the review.\n\n" +
+		"### Cloud Audit Log Sample\n" +
+		"```yaml\n" +
+		"# a comment, not a heading\n" +
+		"resourceName: projects/p/global/previewFeatures/x\n" +
+		"- https://compute.googleapis.com/compute/v1/projects/p/global/previewFeatures/x\n" +
+		"```\n" +
+		"Check the fixtures too.\n\n" +
+		"## Testing\n- ran it\n"
+	got := ExtractReviewInstructions(body)
+	want := []string{
+		"Use .gemini/skills/reviewgen-greenfield-controller/SKILL.md to conduct the review.",
+		"### Cloud Audit Log Sample",
+		"Check the fixtures too.",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
